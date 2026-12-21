@@ -40,7 +40,7 @@ Zeroria 是用 Swift 和 SwiftUI 编写的原生 iPhone 阅读器。导入本地
 2. 在「我的 → WebDAV 同步」填写 HTTPS 服务地址、用户名和应用专用密码。各端使用同一账号和目录。
 3. 测试连接并保存，再点「立即双向同步」。确认书架与进度后，可按需开启前台自动同步。
 
-为兼容 [Android 版](https://github.com/wjnocal/NovelReader) 和鸿蒙版，云端仍使用 `NovelReaderSync/manifest.json`。工程和部分内部目录也保留了旧名 `NovelReader`。无需手动改名或移动文件。
+为兼容 [Android 版](https://github.com/wjnocal/Zeroria-Android) 和鸿蒙版，云端仍使用 `NovelReaderSync/manifest.json`。工程和部分内部目录也保留了旧名 `NovelReader`。无需手动改名或移动文件。
 
 > [!IMPORTANT]
 > 双向同步会传播删除操作。手动恢复 JSON 会替换本机书架，不是合并。JSON 不含 WebDAV 账号和密码，但包含书籍、阅读记录等个人数据，请勿公开上传。

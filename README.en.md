@@ -34,7 +34,7 @@ Downloads support pause and resume. You can start reading after the first chapte
 2. Open 我的 → WebDAV 同步. Enter your HTTPS WebDAV address, username and app password. Use the same account and directory on each device.
 3. Test the connection, save the account and choose 立即双向同步. Check your library and progress before enabling automatic foreground sync.
 
-For compatibility with the [Android](https://github.com/wjnocal/NovelReader) and HarmonyOS clients, the remote manifest is still `NovelReaderSync/manifest.json`. The Xcode project and internal folders also retain the name `NovelReader`. No manual migration is needed.
+For compatibility with the [Android](https://github.com/wjnocal/Zeroria-Android) and HarmonyOS clients, the remote manifest is still `NovelReaderSync/manifest.json`. The Xcode project and internal folders also retain the name `NovelReader`. No manual migration is needed.
 
 > [!IMPORTANT]
 > Two-way sync propagates deletions. Restoring a JSON backup replaces the local library rather than merging it. Backups omit WebDAV credentials but contain books and reading history. Keep them private.
