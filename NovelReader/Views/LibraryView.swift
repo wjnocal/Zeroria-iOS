@@ -1,0 +1,575 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import PhotosUI
+
+struct LibraryView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("library.listMode") private var listMode = false
+    @AppStorage("library.sort") private var sortRaw = LibrarySort.recent.rawValue
+    @AppStorage("guide.done") private var hideGuide = false
+    @AppStorage("shelf.wallpaper") private var wallpaper = Data()
+    @AppStorage("shelf.opacity") private var opacity = 0.2
+    @Namespace private var zoom
+    @State private var query = ""
+    @State private var filter = "全部"
+    @State private var searching = false
+    @State private var importing = false
+    @State private var managing = false
+    @State private var showGuide = false
+    @State private var selected = Set<UUID>()
+    @State private var deleting = Set<UUID>()
+    @State private var editingCategory = false
+    @State private var category = ""
+    @State private var folders = false
+    @State private var imports = false
+    @State private var detail: BookRecord?
+    @State private var reading: ReaderRoute?
+
+    // Keep the presentation identity stable when the reader changes mode in its settings sheet.
+    private func readerRoute(id: String, book: UUID) -> ReaderRoute {
+        ReaderRoute(openedInScrollMode: library.archive.preferences.mode == .scroll, id: id, book: book)
+    }
+    @FocusState private var focused: Bool
+    var discover: () -> Void
+    private var categories: [String] {
+        let base = ["全部", "在读", "已读完"]
+        return base + library.categories
+    }
+    private var visible: [BookRecord] {
+        library.books.filter { book in
+            (query.isEmpty || book.title.localizedCaseInsensitiveContains(query) || book.author.localizedCaseInsensitiveContains(query))
+            && (filter == "全部" || filter == "在读" && book.finishedAt == nil || filter == "已读完" && book.finishedAt != nil || book.category == filter)
+        }.sorted { a, b in
+            if a.isPinned != b.isPinned { return a.isPinned }
+            switch LibrarySort(rawValue: sortRaw) ?? .recent {
+            case .recent: return (a.lastReadAt ?? a.updatedAt) > (b.lastReadAt ?? b.updatedAt)
+            case .created: return a.createdAt > b.createdAt
+            case .title: return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            }
+        }
+    }
+    private var featured: BookRecord? {
+        let options = library.books.filter { $0.finishedAt == nil }
+        return options.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                if searching {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("书名或作者", text: $query).focused($focused)
+                        Button("取消") { withAnimation { searching = false; query = "" } }
+                    }
+                    .padding(.horizontal, 16).frame(height: 48).crystal(Capsule())
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                if !managing && !searching { banner }
+                if library.books.isEmpty {
+                    classics
+                } else {
+                    collection
+                }
+                if !hideGuide && !managing && !searching { checklist }
+            }
+            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 32)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background {
+            Color.paper.ignoresSafeArea()
+            if let ui = UIImage(data: wallpaper) {
+                GeometryReader { geo in
+                    Image(uiImage: ui).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height).clipped().opacity(opacity)
+                }.ignoresSafeArea()
+            }
+        }
+        .safeAreaInset(edge: .bottom) { if managing { selectionBar } }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, UTType(filenameExtension: "epub") ?? .data], allowsMultipleSelection: true) { result in
+            do {
+                let urls = try result.get()
+                filter = "全部"
+                Task { await library.importBooks(from: urls) }
+            } catch { library.errorMessage = error.localizedDescription }
+        }
+        .sheet(item: $detail) { BookDetailSheet(bookID: $0.id) }
+        .sheet(isPresented: $folders, onDismiss: { if !categories.contains(filter) { filter = "全部" } }) { FolderManager() }
+        .sheet(isPresented: $imports) { ImportHistory() }
+        .sheet(isPresented: $showGuide) { GuideView() }
+        .fullScreenCover(item: $reading) { route in
+            ReaderView(bookID: route.book).bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
+        }
+        .alert("移除 \(deleting.count) 本书？", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), presenting: deleting) { ids in
+            Button("删除", role: .destructive) {
+                library.deleteBooks(ids)
+                endSelection()
+                filter = "全部"
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("书签和笔记也会删除。下次同步时，删除记录将同步到其他设备。") }
+        .alert("移动到分类", isPresented: $editingCategory) {
+            TextField("分类名称", text: $category)
+            Button("确定") { move(category) }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("提示", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(library.errorMessage ?? "") }
+        .overlay {
+            if library.isImporting { ProgressView("正在整理章节…").padding(24).crystal(RoundedRectangle(cornerRadius: 20)) }
+        }
+        .onChange(of: library.books.count) { _, count in
+            if !categories.contains(filter) { filter = "全部" }
+            if count == 0 { endSelection() }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(managing ? "已选 \(selected.count) 本" : "我的书架").readingTitle(31)
+                .contentTransition(.numericText())
+            Spacer()
+            if managing {
+                Button("全选") { selected = Set(visible.map(\.id)) }
+                Button("完成") { endSelection() }
+            } else {
+                if !library.books.isEmpty {
+                    RoundAction("搜索书架", "magnifyingglass") {
+                        withAnimation(.snappy) { searching.toggle(); query = "" }
+                        focused = searching
+                    }
+                }
+                Menu {
+                    Button("从文件导入", systemImage: "folder") { importing = true }
+                    Button("在线搜书", systemImage: "globe.asia.australia") { discover() }
+                    Button("管理分类", systemImage: "folder.badge.gearshape") { folders = true }
+                    Button("导入记录", systemImage: "clock") { imports = true }
+                    Button("阅读指南", systemImage: "questionmark.circle") { showGuide = true }
+                } label: {
+                    Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 44, height: 44)
+                        .crystal(Circle(), active: true)
+                }.foregroundStyle(.primary).accessibilityLabel("添加书籍")
+            }
+        }
+    }
+
+    @ViewBuilder private var banner: some View {
+        if let book = featured {
+            Button { reading = readerRoute(id: "resume", book: book.id) } label: {
+                RiverBanner {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(book.lastReadAt == nil ? "新入书架" : "上次读到").font(.caption.weight(.medium))
+                        Text(book.title).readingTitle(25).lineLimit(1).minimumScaleFactor(0.72)
+                        Text("\(book.currentChapterTitle) · \(Int(book.progress * 100))%")
+                            .font(.caption).lineLimit(1)
+                        bannerAction(book.lastReadAt == nil ? "开始阅读" : "继续阅读")
+                    }.containerRelativeFrame(.horizontal, alignment: .leading) { w, _ in w * 0.45 }
+                }
+            }.buttonStyle(PressBook()).bookSource("resume", zoom, reduced)
+        } else {
+            Button { importing = true } label: {
+                RiverBanner {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(library.books.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
+                        Text("从文件添加 TXT 或 EPUB").font(.caption)
+                        bannerAction("导入书籍")
+                    }
+                }
+            }.buttonStyle(PressBook())
+        }
+    }
+
+    private func bannerAction(_ title: String) -> some View {
+        HStack(spacing: 7) { Text(title); Image(systemName: "arrow.right").font(.caption) }
+            .font(.subheadline.bold()).foregroundStyle(.white).padding(.horizontal, 17).frame(height: 38)
+            .background(Color(red: 0.07, green: 0.30, blue: 0.25), in: Capsule()).padding(.top, 5)
+    }
+
+    private var classics: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("随手读").readingTitle(23)
+                Spacer()
+                Button { discover() } label: { Label("在线搜书", systemImage: "magnifyingglass").font(.subheadline) }
+            }
+            HStack(alignment: .top, spacing: 17) {
+                ForEach(Classics.collection) { book in
+                    Button {
+                        library.archive.books.append(book)
+                        reading = readerRoute(id: book.id.uuidString, book: book.id)
+                    } label: { gridItem(book) }.buttonStyle(PressBook()).bookSource(book.id.uuidString, zoom, reduced)
+                }
+            }
+        }
+    }
+
+    private var collection: some View {
+        VStack(spacing: 15) {
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 20) {
+                        ForEach(categories, id: \.self) { name in
+                            Button {
+                                withAnimation(reduced ? nil : .snappy) { filter = name }
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Text(name).font(.system(size: 16, weight: name == filter ? .bold : .regular))
+                                        .foregroundStyle(name == filter ? Color.primary : .secondary)
+                                    ZStack {
+                                        Color.clear.frame(width: 17, height: 3)
+                                        if name == filter {
+                                            Capsule().fill(Color.seal).frame(width: 17, height: 3).matchedGeometryEffect(id: "underline", in: zoom)
+                                        }
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                Menu {
+                    Picker("排序", selection: $sortRaw) {
+                        ForEach(LibrarySort.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                    }
+                    Button(listMode ? "切换网格" : "切换列表", systemImage: listMode ? "square.grid.2x2" : "list.bullet") {
+                        withAnimation(.snappy) { listMode.toggle() }
+                    }
+                    Button("管理分类", systemImage: "folder") { folders = true }
+                    Button("批量管理", systemImage: "checkmark.circle") { managing = true }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease").frame(width: 40, height: 40)
+                }.accessibilityLabel("排序与管理")
+            }
+            let books = visible
+            if books.isEmpty {
+                ContentUnavailableView("没有匹配的书", systemImage: "books.vertical")
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 17), count: listMode ? 1 : 3),
+                          alignment: .leading, spacing: 22) {
+                    ForEach(books) { book in
+                        Button {
+                            if managing {
+                                if !selected.insert(book.id).inserted { selected.remove(book.id) }
+                            } else { reading = readerRoute(id: book.id.uuidString, book: book.id) }
+                        } label: {
+                            Group {
+                                if listMode { BookListRow(book: book) } else { gridItem(book) }
+                            }
+                            .overlay(alignment: .topTrailing) {
+                                if managing {
+                                    Image(systemName: selected.contains(book.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title2).foregroundStyle(Color.pine).background(.background, in: Circle()).padding(4)
+                                }
+                            }
+                        }
+                        .buttonStyle(PressBook()).bookSource(book.id.uuidString, zoom, reduced)
+                        .contextMenu {
+                            Button("书籍详情与导出", systemImage: "info.circle") { detail = book }
+                            Button(book.isPinned ? "取消置顶" : "置顶", systemImage: "pin") { library.togglePin(id: book.id) }
+                            Button(book.finishedAt == nil ? "标记读完" : "标为在读", systemImage: "checkmark.circle") { library.toggleFinished(id: book.id) }
+                            Button("多选", systemImage: "checkmark.circle") { managing = true; selected = [book.id] }
+                            Button("删除", systemImage: "trash", role: .destructive) { deleting = [book.id] }
+                        }
+                        .transition(.scale(scale: reduced ? 1 : 0.93).combined(with: .opacity))
+                    }
+                }
+            }
+        }
+    }
+
+    private func gridItem(_ book: BookRecord) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            BookCoverView(book: book).aspectRatio(0.695, contentMode: .fit).padding(.bottom, 6)
+            Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(book.pendingDownloadID != nil ? "已下载 \(book.chapters.count) 章" : book.finishedAt != nil ? "已读完" :
+                    book.lastReadAt == nil ? book.author : "已读 \(Int(book.progress * 100))%")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Menu("分类") {
+                Button("新建分类") { category = ""; editingCategory = true }
+                ForEach(["未分类"] + library.categories.filter { $0 != "未分类" }, id: \.self) { name in
+                    Button(name) { move(name) }
+                }
+            }
+            Spacer()
+            Button("置顶") {
+                for id in selected { library.updateBook(id: id) { $0.isPinned = true; $0.pinnedAt = Date() } }
+                endSelection()
+            }
+            Spacer()
+            Menu("标记") {
+                Button("标记读完") { mark(true) }
+                Button("标为在读") { mark(false) }
+                Button("取消置顶") {
+                    for id in selected { library.updateBook(id: id) { $0.isPinned = false; $0.pinnedAt = nil } }
+                    endSelection()
+                }
+            }
+            Spacer()
+            Button("删除", role: .destructive) { deleting = selected }
+        }
+        .disabled(selected.isEmpty).padding(.horizontal, 24).frame(height: 54).crystal(Capsule()).padding(.horizontal)
+    }
+
+    private func mark(_ finished: Bool) {
+        for id in selected { library.updateBook(id: id) { $0.finishedAt = finished ? Date() : nil } }
+        endSelection()
+    }
+
+    private func move(_ value: String) {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !["全部","在读","已读完"].contains(name) else { library.errorMessage = "此名称已用于书架筛选"; return }
+        for id in selected { library.updateBook(id: id) { $0.category = name.isEmpty ? "未分类" : name } }
+        filter = "全部"
+        endSelection()
+    }
+
+    private func endSelection() { selected = []; managing = false }
+
+    private var checklist: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("初次见面").readingTitle(21)
+                Spacer()
+                Button { withAnimation { hideGuide = true } } label: {
+                    Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary).frame(width: 32, height: 32)
+                }.accessibilityLabel("收起入门清单")
+            }
+            taskRow("添加第一本书", !library.books.isEmpty) { importing = true }
+            taskRow("了解翻页与批注", UserDefaults.standard.bool(forKey: "guide.seen")) { showGuide = true }
+            taskRow("留下第一条笔记", library.books.contains { !$0.notes.isEmpty }) {
+                if let book = featured { reading = readerRoute(id: "resume", book: book.id) } else { showGuide = true }
+            }
+        }.padding(18).background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func taskRow(_ title: String, _ done: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundStyle(done ? Color.pine : .secondary)
+                Text(title).font(.subheadline)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+            }.frame(minHeight: 28)
+        }.buttonStyle(.plain)
+    }
+}
+
+struct ReaderRoute: Identifiable {
+    var openedInScrollMode = false
+    let id: String
+    let book: UUID
+}
+
+struct BookListRow: View {
+    let book: BookRecord
+    var body: some View {
+        HStack(spacing: 14) {
+            BookCoverView(book: book).frame(width: 59, height: 84)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(book.title).font(.headline).lineLimit(1)
+                Text(book.author + " · " + book.fileType.label).font(.caption).foregroundStyle(.secondary)
+                Text(book.currentChapterTitle).font(.caption).lineLimit(1)
+                ProgressView(value: book.progress).tint(Color.pine)
+            }
+        }
+    }
+}
+
+private struct BookDetailSheet: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let bookID: UUID
+    @State private var title = ""
+    @State private var category = "未分类"
+
+    @State private var author = ""
+    @State private var cover: PhotosPickerItem?
+    @State private var newCover: Data?
+    @State private var export: ShareFile?
+    @State private var exporting = false
+    @State private var failure: String?
+    @State private var deleting = false
+    @State private var replacing = false
+    @State private var replacement: BookRecord?
+    @State private var loadingFile = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let book = library.book(id: bookID) {
+                    Section {
+                        HStack(spacing: 18) {
+                            PhotosPicker(selection: $cover, matching: .images) {
+                                BookCoverView(book: book)
+                                    .overlay { if let newCover, let image = UIImage(data: newCover) { Image(uiImage: image).resizable().scaledToFill() } }
+                                .frame(width: 90, height: 126)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(alignment: .bottomTrailing) { Image(systemName: "camera.circle.fill").font(.title2).foregroundStyle(.white, Color.pine) }
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(book.author).foregroundStyle(.secondary)
+                                Label("\(book.chapters.count) 章", systemImage: "list.number")
+                                Label(book.fileType.label, systemImage: "doc")
+                                Label("\(Int(book.progress * 100))%", systemImage: "chart.line.uptrend.xyaxis")
+                            }
+                        }
+                    }
+                    Section("书籍信息") {
+                        TextField("书名", text: $title)
+                        TextField("作者", text: $author)
+                        TextField("分类", text: $category)
+                    }
+                    if let origin = book.origin {
+                        Section("在线连载") {
+                            Text(origin.sourceName)
+                            Toggle("从原书源自动更新", isOn: Binding(
+                                get: { UserDefaults.standard.bool(forKey: "auto.\(bookID)") },
+                                set: { UserDefaults.standard.set($0, forKey: "auto.\(bookID)") }
+                            ))
+                        }
+                    }
+                    Section("导出") {
+                        ForEach(BookExport.allCases) { format in
+                            Button(format.label, systemImage: "square.and.arrow.up") {
+                                exporting = true
+                                Task {
+                                    defer { exporting = false }
+                                    do {
+                                        let url = try await Task.detached { try BookExport.file(book, format: format) }.value
+                                        export = ShareFile(url: url)
+                                    } catch { failure = error.localizedDescription }
+                                }
+                            }.disabled(exporting || (format == .md && book.notes.isEmpty))
+                        }
+                        if exporting { ProgressView() }
+                    }
+                    if !book.bookDescription.isEmpty {
+                        Section("简介") { Text(book.bookDescription) }
+                    }
+                    Section {
+                        Button(book.isPinned ? "取消置顶" : "置顶书籍") { library.togglePin(id: bookID) }
+                        Button(book.finishedAt == nil ? "标记为已读完" : "恢复为正在阅读") { library.toggleFinished(id: bookID) }
+                        Button("重新关联本地文件", systemImage: "doc.badge.arrow.up") { replacing = true }
+                            .disabled(loadingFile || book.pendingDownloadID != nil)
+                        if loadingFile { ProgressView("解析新文件…") }
+                        Button("删除书籍", role: .destructive) {
+                            deleting = true
+                        }
+                    }
+                }
+            }
+            .navigationTitle("书籍详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        library.updateBook(id: bookID) {
+                            if let newCover { $0.coverData = newCover; $0.syncContentHash = nil }
+                            if !author.isEmpty { $0.author = author }
+                            $0.title = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0.title : title
+                            $0.category = category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未分类" : category
+                        }
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(item: $export) { ShareSheet(url: $0.url) }
+            .alert("删除书籍和全部标记？", isPresented: $deleting) {
+                Button("删除", role: .destructive) { library.deleteBooks([bookID]); dismiss() }
+                Button("取消", role: .cancel) {}
+            }
+            .fileImporter(isPresented: $replacing, allowedContentTypes: [.plainText, UTType(filenameExtension: "epub") ?? .data]) { result in
+                guard case .success(let file) = result else { return }
+                loadingFile = true
+                Task {
+                    defer { loadingFile = false }
+                    do { replacement = try await Task.detached { try BookImporter.importBook(from: file) }.value }
+                    catch { failure = error.localizedDescription }
+                }
+            }
+            .alert("替换本书正文？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { new in
+                Button("取消", role: .cancel) {}
+                Button("确认替换", role: .destructive) {
+                    library.rebind(bookID, to: new)
+                    dismiss()
+                }
+            } message: { new in
+                Text("新文件《\(new.title)》共 \(new.chapters.count) 章。将保留原书名、分类和批注，并解除在线书源绑定。若两版目录不同，定位可能有偏差。")
+            }
+            .alert("操作失败", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })) {
+                Button("好") {}
+            } message: { Text(failure ?? "") }
+            .onChange(of: cover) { _, value in
+                Task { newCover = await value?.thumbnail(maximum: 1000) }
+            }
+            .onAppear {
+                if let book = library.book(id: bookID) {
+                    author = book.author
+                    title = book.title
+                    category = book.category
+                }
+            }
+        }
+    }
+}
+
+struct ShareFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: url) }
+        return activity
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+extension PhotosPickerItem {
+    func thumbnail(maximum: CGFloat, png: Bool = false) async -> Data? {
+        guard let bytes = try? await loadTransferable(type: Data.self),
+              let image = UIImage(data: bytes),
+              let scaled = await image.byPreparingThumbnail(ofSize: CGSize(width: maximum, height: maximum)) else { return nil }
+        return png ? scaled.pngData() : scaled.jpegData(compressionQuality: 0.86)
+    }
+}
+
+struct GuideView: View {
+    @Environment(\.dismiss) var dismiss
+    @AppStorage("guide.seen") var seen = false
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    RiverBanner { Text("阅读指南").readingTitle(26) }
+                    row("folder", "把书带进来", "点书架右上角的加号，可一次导入多本 TXT 和 EPUB。长按书封可以分类、换封面或导出。")
+                    row("hand.tap", "翻页与目录", "轻点屏幕中央呼出菜单。分页模式左右滑动或点两侧翻页。在排版中切换滚动模式。")
+                    row("highlighter", "标记一句话", "长按正文，拖动选择范围，再选「记笔记」或「评论」。在目录中可查阅、回复和删除。")
+                    row("arrow.down.circle", "边下边读", "在发现页搜书，选定书源和格式。首章下载后即可阅读。系统暂停后台任务时会保留进度。")
+                }.padding(20)
+            }.background(Color.paper)
+            .toolbar { Button("知道了") { dismiss() } }
+            .onAppear { seen = true }
+        }
+    }
+    private func row(_ icon: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon).font(.title2).foregroundStyle(Color.pine).frame(width: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline)
+                Text(text).font(.subheadline).foregroundStyle(.secondary).lineSpacing(4)
+            }
+        }
+    }
+}

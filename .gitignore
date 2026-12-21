@@ -1,0 +1,44 @@
+# Xcode local data
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+DerivedData/
+build/
+.build/
+*.xcarchive/
+*.xcresult/
+*.dSYM/
+*.dSYM.zip
+*.ipa
+*.app/
+*.log
+
+# Signing, secrets and local configuration
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.cer
+*.crt
+*.mobileprovision
+*.provisionprofile
+*.keychain*
+.env
+.env.*
+*.local.xcconfig
+Local.xcconfig
+Secrets.xcconfig
+ExportOptions.plist
+
+# Device data and local exports
+*.xcappdata/
+*.sqlite*
+*.db
+Library.json
+NovelReaderSync/
+*-[Bb]ackup*.json
+*-[Bb]ackup*.zip
+*.epub

@@ -1,0 +1,497 @@
+import BackgroundTasks
+import Combine
+import Foundation
+import UIKit
+
+enum OnlineDownloadState: String, Codable, Sendable {
+    case paused
+    case queued
+    case running
+    case completed
+    case failed
+
+    var label: String {
+        switch self {
+        case .paused: "已暂停"
+        case .queued: "等待继续"
+        case .running: "正在下载"
+        case .completed: "已加入书架"
+        case .failed: "下载失败"
+        }
+    }
+}
+
+struct OnlineDownloadJob: Identifiable, Codable, Sendable {
+    var id: UUID
+    var detail: OnlineBookDetail
+    var state: OnlineDownloadState
+    var completedIndices: Set<Int>
+    var currentChapter: String
+    var errorMessage: String?
+    var createdAt: Date
+    var completedBook: BookRecord?
+    var deliveredToLibrary: Bool
+
+    var format: BookFileType?
+    var appendingTo: UUID?
+    var baseCount: Int?
+    var baseLastID: UUID?
+    var searchID: UUID?
+    var completedCount: Int { completedIndices.count }
+    var totalCount: Int { detail.chapters.count }
+    var progress: Double { totalCount == 0 ? 0 : Double(completedCount) / Double(totalCount) }
+}
+
+@MainActor
+final class OnlineDownloadManager: ObservableObject {
+    static let shared = OnlineDownloadManager()
+    static let backgroundTaskIdentifier = "com.wjnocal.novelreader.online-download"
+
+    @Published private(set) var jobs: [OnlineDownloadJob] = []
+
+    private let rootDirectory: URL
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+    private let service: OnlineBookService?
+    private weak var library: LibraryStore?
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private var applicationBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
+    private var canRun = false
+    private var enteringBackground = false
+    private var processingTask: BGProcessingTask?
+    private static let continuedID = "com.wjnocal.novelreader.download.queue"
+    private var continuedTask: BGTask?
+    private var requestingContinuation = false
+    private var continuedJobs = Set<UUID>()
+    private var canContinue = false
+
+    init(directory: URL? = nil, service: OnlineBookService? = nil) {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        var location = directory
+        #if DEBUG
+        if location == nil && ProcessInfo.processInfo.readerIsTesting {
+            location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        }
+        #endif
+        rootDirectory = location ?? support
+            .appendingPathComponent("NovelReader", isDirectory: true)
+            .appendingPathComponent("OnlineDownloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+
+        encoder = JSONEncoder()
+        encoder.outputFormatting = []
+        encoder.dateEncodingStrategy = .iso8601
+        decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        self.service = service ?? (try? OnlineBookService())
+
+        loadJobs()
+    }
+
+    static func registerBackgroundTask() {
+        if #available(iOS 26.0, *) {
+            shared.canContinue = BGTaskScheduler.shared.register(forTaskWithIdentifier: continuedID, using: nil) { task in
+                guard let task = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
+                Task { @MainActor in shared.handleContinuation(task) }
+            }
+        }
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: backgroundTaskIdentifier,
+            using: nil
+        ) { task in
+            guard let task = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            Task { @MainActor in shared.handle(task) }
+        }
+    }
+
+    // Only explicit downloads and user-initiated retries request a visible system task.
+    private func requestContinuation(for job: OnlineDownloadJob) {
+        guard #available(iOS 26.0, *), canContinue, UIApplication.shared.applicationState == .active else { return }
+        continuedJobs.insert(job.id)
+        if continuedTask != nil { reportProgress(); return }
+        guard !requestingContinuation else { return }
+        let request = BGContinuedProcessingTaskRequest(identifier: Self.continuedID,
+                                                        title: "下载《\(job.detail.title)》", subtitle: "正在准备章节")
+        request.strategy = .fail
+        requestingContinuation = true
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch { requestingContinuation = false; continuedJobs.removeAll() }
+    }
+
+    @available(iOS 26.0, *)
+    private func handleContinuation(_ task: BGContinuedProcessingTask) {
+        requestingContinuation = false
+        continuedTask = task
+        task.expirationHandler = { [weak self, weak task] in
+            Task { @MainActor in
+                guard let self, let task, self.continuedTask === task else { return }
+                self.continuedTask = nil
+                for id in self.continuedJobs where self.jobs.contains(where: { $0.id == id && ($0.state == .running || $0.state == .queued) }) {
+                    self.pause(id)
+                }
+                self.continuedJobs.removeAll()
+                task.setTaskCompleted(success: false)
+            }
+        }
+        for id in continuedJobs { endApplicationBackgroundTask(for: id) }
+        reportProgress()
+    }
+
+    private func reportProgress() {
+        guard #available(iOS 26.0, *), let task = continuedTask as? BGContinuedProcessingTask else { return }
+        let tracked = jobs.filter { continuedJobs.contains($0.id) }
+        let active = tracked.filter { $0.state == .running || $0.state == .queued }
+        guard !active.isEmpty else {
+            let success = !tracked.isEmpty && tracked.allSatisfy { $0.state == .completed && $0.deliveredToLibrary }
+            if success { task.progress.completedUnitCount = task.progress.totalUnitCount }
+            continuedTask = nil
+            continuedJobs.removeAll()
+            task.setTaskCompleted(success: success)
+            return
+        }
+        let total = tracked.reduce(0) { $0 + $1.totalCount }
+        let done = tracked.reduce(0) { $0 + $1.completedCount }
+        task.progress.totalUnitCount = Int64(max(1, total))
+        task.progress.completedUnitCount = Int64(done)
+        task.updateTitle(active.count == 1 ? "下载《\(active[0].detail.title)》" : "下载 \(active.count) 本书",
+                         subtitle: "已完成 \(done) / \(total) 章")
+    }
+
+    func attach(library: LibraryStore) {
+        self.library = library
+        deliverCompletedBooks()
+        if UIApplication.shared.applicationState != .background { foreground() }
+        else if processingTask != nil { resumePendingJobs() }
+    }
+
+    func foreground() {
+        canRun = true
+        enteringBackground = false
+        resumePendingJobs()
+    }
+
+    func background() {
+        enteringBackground = true
+        scheduleBackgroundProcessing()
+    }
+
+    @discardableResult
+    func enqueue(_ detail: OnlineBookDetail, format: BookFileType = .txt, updating: BookRecord? = nil, searchID: UUID? = nil) -> UUID {
+        if let existing = jobs.first(where: {
+            $0.state != .completed && (updating != nil ? $0.appendingTo == updating?.id : $0.appendingTo == nil && $0.detail.title == detail.title)
+        }) {
+            if (existing.state == .paused || existing.state == .failed) && existing.detail.id == detail.id && (existing.format ?? .txt) == format
+                && existing.detail.chapters == detail.chapters { retry(existing.id) }
+            return existing.id
+        }
+        let job = OnlineDownloadJob(
+            id: UUID(), detail: detail, state: .queued, completedIndices: [],
+            currentChapter: "", errorMessage: nil, createdAt: Date(),
+            completedBook: nil, deliveredToLibrary: false, format: format,
+            appendingTo: updating?.id, baseCount: updating?.chapters.count, baseLastID: updating?.chapters.last?.id, searchID: searchID
+        )
+        jobs.insert(job, at: 0)
+        persist(job)
+        if updating == nil { requestContinuation(for: job) }
+        resumePendingJobs()
+        return job.id
+    }
+
+    func cancelSearchUpdates(_ searchID: UUID) {
+        for job in jobs where job.searchID == searchID && job.state != .completed { cancel(job.id) }
+    }
+
+    func retry(_ id: UUID) {
+        guard let job = jobs.first(where: { $0.id == id && ($0.state == .paused || $0.state == .failed) }) else { return }
+        updateJob(id) {
+            $0.state = .queued
+            $0.errorMessage = nil
+        }
+        requestContinuation(for: job)
+        resumePendingJobs()
+    }
+
+    func pause(_ id: UUID) {
+        updateJob(id) { $0.state = .paused }
+        activeTasks[id]?.cancel()
+        reportProgress()
+    }
+
+    func cancel(_ id: UUID) {
+        activeTasks[id]?.cancel()
+        activeTasks[id] = nil
+        endApplicationBackgroundTask(for: id)
+        jobs.removeAll { $0.id == id }
+        reportProgress()
+        try? FileManager.default.removeItem(at: jobDirectory(id))
+        resumePendingJobs()
+        if jobs.allSatisfy({ $0.state == .completed || $0.state == .failed }) {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
+        }
+    }
+
+    func resumePendingJobs() {
+        guard canRun, library != nil else { return }
+        for job in jobs.reversed() where job.state == .queued && activeTasks.count < 3 {
+            guard !jobs.contains(where: { $0.state == .running && $0.detail.source.id == job.detail.source.id }) else { continue }
+            start(job.id)
+        }
+        finishProcessingTaskIfPossible()
+    }
+
+    func scheduleBackgroundProcessing() {
+        guard jobs.contains(where: { $0.state == .queued || $0.state == .running }) else { return }
+        let request = BGProcessingTaskRequest(identifier: Self.backgroundTaskIdentifier)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 30)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private func start(_ id: UUID) {
+        guard service != nil, activeTasks[id] == nil,
+              let job = jobs.first(where: { $0.id == id }),
+              job.state == .queued || job.state == .failed else { return }
+        updateJob(id) {
+            $0.state = .running
+            $0.errorMessage = nil
+        }
+        if processingTask == nil && (continuedTask == nil || !continuedJobs.contains(id)) { beginApplicationBackgroundTask(for: id) }
+        activeTasks[id] = Task { [weak self] in await self?.run(id) }
+    }
+
+    private func run(_ id: UUID) async {
+        defer {
+            activeTasks[id] = nil
+            reportProgress()
+            endApplicationBackgroundTask(for: id)
+            resumePendingJobs()
+        }
+        guard let service, let job = jobs.first(where: { $0.id == id }) else { return }
+        let existing = loadChapterContents(for: job)
+        do {
+            try publishPrefix(job)
+            var book = try await service.download(
+                job.detail,
+                existingContents: existing,
+                progress: { _, _, _ in },
+                checkpoint: { [weak self] index, content in
+                    try self?.saveChapter(content, index: index, jobID: id)
+                }
+            )
+            try Task.checkCancellation()
+            book.id = job.id
+            book.fileType = job.format ?? .txt
+            book.origin = job.detail.result
+            updateJob(id) {
+                $0.state = .completed
+                $0.currentChapter = ""
+                $0.errorMessage = nil
+                $0.completedBook = book
+            }
+            deliverCompletedBooks()
+        } catch {
+            guard !Task.isCancelled, jobs.contains(where: { $0.id == id && $0.state == .running }) else { return }
+            updateJob(id) {
+                $0.state = .failed
+                $0.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func deliverCompletedBooks() {
+        guard let library else { return }
+        for job in jobs where job.state == .completed && !job.deliveredToLibrary {
+            guard let book = job.completedBook else { continue }
+            do {
+                let id = job.appendingTo ?? job.id
+                if let current = library.book(id: id) {
+                    let base = job.baseCount ?? 0
+                    guard current.chapters.count >= base, job.baseLastID == nil || (base > 0 && current.chapters[base-1].id == job.baseLastID) else { throw LibraryError.invalidBackup }
+                    library.updateBook(id: id) { copy in
+                        let missing = copy.chapters.count - base
+                        copy.chapters += book.chapters.dropFirst(missing)
+                        copy.expectedChapters = nil
+                        copy.pendingDownloadID = nil
+                        copy.syncContentHash = nil
+                        copy.originalData = nil
+                        if job.appendingTo != nil { copy.finishedAt = nil }
+                    }
+                } else if job.appendingTo == nil {
+                    try library.addDownloadedBook(book)
+                } else { throw LibraryError.emptyBook }
+                try library.commit()
+                updateJob(job.id) {
+                    $0.deliveredToLibrary = true
+                    $0.completedBook = nil
+                }
+                removeChapterFiles(for: job.id)
+            } catch {
+                updateJob(job.id) {
+                    $0.state = .failed
+                    $0.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    // The directory is immutable. Only publish a gap-free prefix, even when
+    // requests finish out of order or the user is currently reading this book.
+    private func publishPrefix(_ job: OnlineDownloadJob) throws {
+        guard let library else { return }
+        let existing = library.book(id: job.appendingTo ?? job.id)
+        let base = job.baseCount ?? 0
+        if job.appendingTo != nil {
+            guard let existing, existing.chapters.count >= base,
+                  job.baseLastID == nil || (base > 0 && existing.chapters[base-1].id == job.baseLastID) else { throw LibraryError.invalidBackup }
+        }
+        var index = (existing?.chapters.count ?? 0) - base
+        var chapters: [Chapter] = []
+        while index < job.totalCount && job.completedIndices.contains(index) {
+            guard let text = try? String(contentsOf: chapterURL(job.id, index), encoding: .utf8), !text.isEmpty else { break }
+            chapters.append(Chapter(title: job.detail.chapters[index].title, content: text))
+            index += 1
+        }
+        guard !chapters.isEmpty else { return }
+        if existing == nil {
+            let detail = job.detail
+            let record = BookRecord(id: job.id, title: detail.title, author: detail.author,
+                                    fileType: job.format ?? .txt,
+                                    bookDescription: detail.introduction + "\n\n来源：\(detail.source.name)\n\(detail.result.url)",
+                                    chapters: chapters, origin: detail.result, pendingDownloadID: job.id,
+                                    expectedChapters: job.totalCount)
+            try library.addDownloadedBook(record)
+        } else {
+            library.updateBook(id: job.appendingTo ?? job.id) {
+                $0.chapters.append(contentsOf: chapters)
+                $0.originalData = nil
+                $0.syncContentHash = nil
+                if job.appendingTo != nil { $0.finishedAt = nil }
+            }
+        }
+    }
+
+    private func saveChapter(_ content: String, index: Int, jobID: UUID) throws {
+        try Task.checkCancellation()
+        guard let i = jobs.firstIndex(where: { $0.id == jobID && $0.state == .running }) else { throw CancellationError() }
+        try FileManager.default.createDirectory(at: chaptersDirectory(jobID), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: chapterURL(jobID, index), options: .atomic)
+        jobs[i].completedIndices.insert(index)
+        jobs[i].currentChapter = jobs[i].detail.chapters[index].title
+        try publishPrefix(jobs[i])
+        reportProgress()
+    }
+
+    private func loadChapterContents(for job: OnlineDownloadJob) -> [String?] {
+        job.detail.chapters.indices.map { index in
+            guard let data = try? Data(contentsOf: chapterURL(job.id, index)),
+                  let content = String(data: data, encoding: .utf8), !content.isEmpty else { return nil }
+            return content
+        }
+    }
+
+    private func updateJob(_ id: UUID, _ update: (inout OnlineDownloadJob) -> Void) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        update(&jobs[index])
+        persist(jobs[index])
+    }
+
+    private func persist(_ job: OnlineDownloadJob) {
+        let directory = jobDirectory(job.id)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard let data = try? encoder.encode(job) else { return }
+        try? data.write(to: metadataURL(job.id), options: .atomic)
+    }
+
+    private func loadJobs() {
+        let directories = (try? FileManager.default.contentsOfDirectory(
+            at: rootDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        jobs = directories.compactMap { directory in
+            guard let id = UUID(uuidString: directory.lastPathComponent),
+                  let data = try? Data(contentsOf: metadataURL(id)),
+                  var job = try? decoder.decode(OnlineDownloadJob.self, from: data) else { return nil }
+            guard job.id == id else { return nil }
+            if job.state == .running { job.state = .queued }
+            if job.state != .completed {
+                let files = (try? FileManager.default.contentsOfDirectory(at: chaptersDirectory(id), includingPropertiesForKeys: nil)) ?? []
+                job.completedIndices = Set(files.compactMap { Int($0.deletingPathExtension().lastPathComponent) }.filter { job.detail.chapters.indices.contains($0) })
+            }
+            return job
+        }
+        .sorted { $0.createdAt > $1.createdAt }
+        for job in jobs where job.state == .queued { persist(job) }
+    }
+
+    private func handle(_ task: BGProcessingTask) {
+        canRun = true
+        processingTask = task
+        task.expirationHandler = { [weak self] in
+            Task { @MainActor in self?.expireProcessingTask() }
+        }
+        resumePendingJobs()
+    }
+
+    private func expireProcessingTask() {
+        guard enteringBackground || UIApplication.shared.applicationState != .active else {
+            processingTask?.setTaskCompleted(success: false)
+            processingTask = nil
+            return
+        }
+        canRun = false
+        for id in Array(activeTasks.keys) { suspend(id) }
+        processingTask?.setTaskCompleted(success: false)
+        processingTask = nil
+        scheduleBackgroundProcessing()
+    }
+
+    private func finishProcessingTaskIfPossible() {
+        guard activeTasks.isEmpty, let task = processingTask else { return }
+        task.setTaskCompleted(success: !jobs.contains { $0.state == .failed })
+        processingTask = nil
+    }
+
+    private func suspend(_ id: UUID) {
+        guard activeTasks[id] != nil else { return }
+        canRun = false
+        if jobs.contains(where: { $0.id == id && $0.state == .running }) { updateJob(id) { $0.state = .queued } }
+        endApplicationBackgroundTask(for: id)
+        scheduleBackgroundProcessing()
+        activeTasks[id]?.cancel()
+    }
+
+    private func beginApplicationBackgroundTask(for id: UUID) {
+        let token = UIApplication.shared.beginBackgroundTask(withName: "下载网络小说") { [weak self] in
+            MainActor.assumeIsolated { self?.suspend(id) }
+        }
+        if token != .invalid { applicationBackgroundTasks[id] = token }
+    }
+
+    private func endApplicationBackgroundTask(for id: UUID) {
+        guard let token = applicationBackgroundTasks.removeValue(forKey: id), token != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(token)
+    }
+
+    private func jobDirectory(_ id: UUID) -> URL {
+        rootDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    private func metadataURL(_ id: UUID) -> URL {
+        jobDirectory(id).appendingPathComponent("job.json")
+    }
+
+    private func chaptersDirectory(_ id: UUID) -> URL {
+        jobDirectory(id).appendingPathComponent("chapters", isDirectory: true)
+    }
+
+    private func chapterURL(_ id: UUID, _ index: Int) -> URL {
+        chaptersDirectory(id).appendingPathComponent("\(index).txt")
+    }
+
+    private func removeChapterFiles(for id: UUID) {
+        try? FileManager.default.removeItem(at: chaptersDirectory(id))
+    }
+}

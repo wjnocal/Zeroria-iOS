@@ -1,0 +1,273 @@
+import Foundation
+import SwiftUI
+
+enum BookFileType: String, Codable, CaseIterable {
+    case txt
+    case epub
+    case web
+
+    var label: String { rawValue.uppercased() }
+}
+
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case recent = "最近阅读"
+    case created = "最近导入"
+    case title = "书名"
+
+    var id: String { rawValue }
+}
+
+struct Chapter: Identifiable, Codable, Hashable, Sendable {
+    var id = UUID()
+    var title: String
+    var content: String
+}
+
+struct Bookmark: Identifiable, Codable, Hashable, Sendable {
+    var id = UUID()
+    var wireID: String?
+    var syncID: String { wireID ?? id.uuidString.lowercased() }
+    var chapterIndex: Int
+    var pageIndex: Int = 0
+    var pageStartOffset: Int?
+    var chapterTitle: String
+    var summary: String
+    var createdAt = Date()
+    var updatedAt: Date?
+}
+
+struct ReadingNote: Identifiable, Codable, Hashable, Sendable {
+    var id = UUID()
+    var wireID: String?
+    var syncID: String { wireID ?? id.uuidString.lowercased() }
+    var chapterIndex: Int
+    var pageIndex: Int?
+    var pageStartOffset: Int?
+    var chapterTitle: String
+    var selectedText: String
+    var text: String
+    var color: NoteColor = .yellow
+    /// Preserves Android's ARGB value even when it has no exact iOS palette match.
+    var androidColor: Int?
+    var createdAt = Date()
+    var updatedAt = Date()
+    var parentID: UUID?
+    var isComment: Bool { androidColor == 0 }
+    var displayText: String {
+        guard text.hasPrefix("\u{1}reply:") else { return text }
+        return text.split(separator: "\u{1}", omittingEmptySubsequences: false).dropFirst(2).joined(separator: "\u{1}")
+    }
+}
+
+enum NoteColor: String, Codable, CaseIterable, Identifiable, Sendable {
+    case yellow
+    case green
+    case blue
+    case pink
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .yellow: Color(red: 0.96, green: 0.78, blue: 0.24)
+        case .green: Color(red: 0.43, green: 0.76, blue: 0.48)
+        case .blue: Color(red: 0.38, green: 0.67, blue: 0.92)
+        case .pink: Color(red: 0.93, green: 0.50, blue: 0.62)
+        }
+    }
+}
+
+struct BookRecord: Identifiable, Codable, Hashable, Sendable {
+    var id = UUID()
+    var wireID: String?
+    var syncID: String { wireID ?? id.uuidString.lowercased() }
+    var title: String
+    var author: String
+    var fileType: BookFileType
+    var category = "未分类"
+    var bookDescription = ""
+    var coverData: Data?
+    var chapters: [Chapter]
+    var currentChapterIndex = 0
+    var currentPageIndex = 0
+    var currentPageStartOffset: Int?
+    var scrollY: Int?
+    var chapterSplitMode: Int?
+    var isPinned = false
+    var pinnedAt: Date?
+    var finishedAt: Date?
+    var createdAt = Date()
+    var updatedAt = Date()
+    /// SHA-256 of the Android-compatible object ZIP stored in WebDAV.
+    var syncContentHash: String?
+    var bookmarks: [Bookmark] = []
+    var notes: [ReadingNote] = []
+
+    var origin: OnlineBookResult?
+    var remoteFileType: String?
+    var syncFileType: String {
+        if let remoteFileType, remoteFileType.hasPrefix("online-") { return remoteFileType }
+        return origin != nil ? "online-" + fileType.rawValue : fileType.rawValue
+    }
+    var pendingDownloadID: UUID?
+    var expectedChapters: Int?
+    var lastReadAt: Date?
+    var originalData: Data?
+
+    var progress: Double {
+        guard !chapters.isEmpty else { return 0 }
+        if finishedAt != nil { return 1 }
+        guard chapters.indices.contains(currentChapterIndex) else { return 0 }
+        let length = max(1, chapters[currentChapterIndex].content.utf16.count)
+        let fraction = Double(max(0, currentPageStartOffset ?? 0)) / Double(length)
+        return min(0.999, (Double(currentChapterIndex) + min(1, fraction)) / Double(max(chapters.count, expectedChapters ?? 0)))
+    }
+
+    var currentChapterTitle: String {
+        guard chapters.indices.contains(currentChapterIndex) else { return "尚未开始" }
+        return chapters[currentChapterIndex].title
+    }
+}
+
+struct ReadingEvent: Identifiable, Codable, Hashable, Sendable {
+    var id = UUID()
+    var bookID: UUID?
+    var startedAt: Date
+    var duration: TimeInterval
+    /// Android uses an arbitrary string primary key for immutable reading events.
+    var syncID: String?
+    var syncDate: String?
+    var syncCreatedAt: Date?
+}
+
+enum ReaderTheme: String, Codable, CaseIterable, Identifiable, Sendable {
+    case light = "明亮"
+    case dark = "夜间"
+    case eyeCare = "护眼"
+    case paper = "羊皮纸"
+    case gray = "灰色"
+    case deepGreen = "墨绿"
+
+    var id: String { rawValue }
+
+    var background: Color {
+        switch self {
+        case .light: Color(red: 0.98, green: 0.97, blue: 0.94)
+        case .dark: Color(red: 0.08, green: 0.08, blue: 0.08)
+        case .eyeCare: Color(red: 0.86, green: 0.91, blue: 0.82)
+        case .paper: Color(red: 0.96, green: 0.89, blue: 0.78)
+        case .gray: Color(red: 0.93, green: 0.93, blue: 0.93)
+        case .deepGreen: Color(red: 0.07, green: 0.20, blue: 0.18)
+        }
+    }
+
+    var foreground: Color {
+        switch self {
+        case .light: Color(red: 0.14, green: 0.13, blue: 0.11)
+        case .dark: Color(red: 0.91, green: 0.88, blue: 0.84)
+        case .eyeCare: Color(red: 0.14, green: 0.20, blue: 0.13)
+        case .paper: Color(red: 0.19, green: 0.14, blue: 0.08)
+        case .gray: Color(red: 0.13, green: 0.13, blue: 0.13)
+        case .deepGreen: Color(red: 0.87, green: 0.91, blue: 0.84)
+        }
+    }
+}
+
+enum ReaderFont: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system = "系统"
+    case serif = "宋体"
+    case rounded = "圆体"
+
+    var id: String { rawValue }
+
+    var design: Font.Design {
+        switch self {
+        case .system: .default
+        case .serif: .serif
+        case .rounded: .rounded
+        }
+    }
+}
+
+enum ReaderMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case paged = "翻页"
+    case scroll = "滚动"
+
+    var id: String { rawValue }
+}
+
+struct ReaderPreferences: Codable, Hashable, Sendable {
+    var textSize: Double = 19
+    var lineSpacing: Double = 10
+    var paragraphSpacing: Double = 8
+    var firstLineIndent = 2
+    var pageMargin: Double = 22
+    var theme: ReaderTheme = .light
+    var font: ReaderFont = .serif
+    var mode: ReaderMode = .paged
+    var simulatedTurn: Bool?
+}
+
+struct LibraryArchive: Codable, Sendable {
+    var schemaVersion = 1
+    var books: [BookRecord] = []
+    var readingEvents: [ReadingEvent] = []
+    var preferences = ReaderPreferences()
+    var avatar: Data?
+    var userName = "书友"
+    var dailyGoalMinutes = 30
+    var webDAV: WebDAVConfiguration?
+    var syncMetadata: SyncMetadata?
+}
+
+struct SyncMetadata: Codable, Sendable {
+    var deviceID = UUID().uuidString
+    var nameUpdatedAt: Date?
+    var nameFingerprint: String?
+    var settingsUpdatedAt: Date?
+    var settingsFingerprint: String?
+    var androidLineSpacingMultiplier: Double?
+    var androidPageTurnMode: Int?
+    var avatarHash = ""
+    var avatarUpdatedAt: Date?
+    var folders: [SyncFolder] = []
+    var tombstones: [SyncTombstone] = []
+}
+
+struct SyncFolder: Codable, Hashable, Sendable {
+    var syncID: String
+    var name: String
+    var pinnedAt: Date?
+    var updatedAt: Date
+}
+
+struct SyncTombstone: Codable, Hashable, Sendable {
+    var type: String
+    var syncID: String
+    var deletedAt: Date
+}
+
+struct WebDAVConfiguration: Codable, Hashable, Sendable {
+    var serverURL = ""
+    var username = ""
+}
+
+enum LibraryError: LocalizedError {
+    case unsupportedFile
+    case emptyBook
+    case incompleteBook
+    case invalidEPUB(String)
+    case duplicateBook(String)
+    case invalidBackup
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFile: "仅支持 TXT 和 EPUB 文件"
+        case .incompleteBook: "请先完成未下载完的书籍，再导出完整备份。"
+        case .emptyBook: "文件中没有可读取的正文"
+        case .invalidEPUB(let reason): "EPUB 解析失败：\(reason)"
+        case .duplicateBook(let title): "《\(title)》已经在书架中"
+        case .invalidBackup: "备份文件格式不正确"
+        }
+    }
+}

@@ -1,0 +1,196 @@
+import XCTest
+
+final class ReaderUITests: XCTestCase {
+    let app = XCUIApplication()
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app.launchArguments = ["-ReaderUITest", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
+        if name.contains("testAcrossChapters") { app.launchArguments.append("-LongScrollFixture") }
+        if name.contains("testPlaza") {
+            try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1", "广场联网交互验证")
+            app.launchArguments += ["-online.selectedSources", "no-sources"]
+        }
+        app.launch()
+    }
+
+    func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func tap(_ x: CGFloat, _ y: CGFloat) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+    }
+
+    func testReader() {
+        XCTAssertTrue(app.staticTexts["我的书架"].waitForExistence(timeout: 8))
+        shot("书架")
+        app.staticTexts["赤壁赋"].firstMatch.tap()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6))
+        shot("正文")
+        app.swipeLeft(velocity:.slow)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '2 / '")).firstMatch.waitForExistence(timeout: 3))
+        shot("平滑翻页后")
+        tap(0.5, 0.5)
+        XCTAssertTrue(app.buttons["添加书签"].waitForExistence(timeout: 4))
+        shot("控制栏")
+        app.buttons["添加书签"].tap()
+        XCTAssertTrue(app.buttons["删除书签"].waitForExistence(timeout: 4))
+        app.buttons["排版"].tap()
+        XCTAssertTrue(app.navigationBars["阅读设置"].waitForExistence(timeout: 4))
+        shot("排版")
+        app.buttons["完成"].firstMatch.tap()
+        app.buttons["返回书架"].tap()
+        XCTAssertTrue(app.staticTexts["我的书架"].waitForExistence(timeout: 4))
+        shot("续读")
+    }
+
+    func testNightCurlAndScroll() {
+        XCTAssertTrue(app.staticTexts["赤壁赋"].firstMatch.waitForExistence(timeout: 6))
+        app.staticTexts["赤壁赋"].firstMatch.tap()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6))
+        tap(0.5, 0.5)
+        app.buttons["夜间"].tap()
+        XCTAssertTrue(app.buttons["日间"].waitForExistence(timeout: 4))
+        shot("夜间")
+        app.buttons["排版"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '翻页效果'")).firstMatch.tap()
+        app.buttons["仿真卷页"].firstMatch.tap()
+        app.buttons["完成"].firstMatch.tap()
+        tap(0.5, 0.5)
+        tap(0.8, 0.5)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '2 / '")).firstMatch.waitForExistence(timeout: 5))
+        tap(0.5, 0.5)
+        app.buttons["排版"].tap()
+        app.segmentedControls.buttons["滚动"].firstMatch.tap()
+        app.buttons["完成"].firstMatch.tap()
+        tap(0.5,0.5)
+        app.scrollViews["continuousReader"].swipeDown(velocity:.slow)
+        shot("滚动")
+        XCTAssertTrue(app.scrollViews["continuousReader"].exists)
+    }
+
+    func testAcrossChapters() {
+        XCTAssertTrue(app.staticTexts["江畔纪行"].firstMatch.waitForExistence(timeout: 8))
+        app.staticTexts["江畔纪行"].firstMatch.tap()
+        let scroll = app.scrollViews["continuousReader"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 6))
+        let label = app.staticTexts.matching(NSPredicate(format:"label ENDSWITH ' / 12 章'")).firstMatch
+        XCTAssertEqual(label.label,"1 / 12 章")
+        for _ in 0..<3 { scroll.swipeUp(velocity:.slow) }
+        shot("连续阅读")
+        let position = label.label
+        XCTAssertNotEqual(position,"1 / 12 章")
+        tap(0.5,0.45)
+        app.buttons["返回书架"].tap()
+        XCTAssertTrue(scroll.waitForNonExistence(timeout: 5))
+        app.staticTexts["继续阅读"].firstMatch.tap()
+        XCTAssertTrue(scroll.waitForExistence(timeout:5))
+        XCTAssertEqual(label.label, position)
+        for _ in 0..<4 { scroll.swipeDown(velocity:.slow) }
+        XCTAssertEqual(label.label,"1 / 12 章")
+    }
+
+    func testPlazaScrollingCovers() {
+        let tab = app.tabBars.buttons["广场"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 6))
+        tab.tap()
+        app.segmentedControls.buttons["起点中文网"].tap()
+        app.segmentedControls.buttons["男频"].tap()
+        XCTAssertTrue(app.buttons["plaza-rank-1"].waitForExistence(timeout: 24))
+        let target = app.buttons["plaza-rank-12"]
+        for _ in 0..<5 {
+            if target.exists && target.isHittable { break }
+            let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.7,dy:0.78))
+            let end = app.coordinate(withNormalizedOffset:CGVector(dx:0.7,dy:0.23))
+            start.press(forDuration:0.06,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.25)
+        }
+        XCTAssertTrue(target.isHittable)
+        shot("月票榜中段")
+        target.tap()
+        XCTAssertTrue(app.buttons["在线搜这本书"].waitForExistence(timeout:5))
+        shot("中段详情")
+        let close = app.buttons["plaza-close"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.buttons["在线搜这本书"].waitForNonExistence(timeout:5))
+        XCTAssertTrue(target.isHittable)
+        shot("返回榜单")
+    }
+
+    func testPlazaFanqie() {
+        let tab = app.tabBars.buttons["广场"]
+        XCTAssertTrue(tab.waitForExistence(timeout:8))
+        tab.tap()
+        app.segmentedControls.buttons["番茄小说"].tap()
+        app.segmentedControls.buttons["男频"].tap()
+        app.segmentedControls.buttons["阅读榜"].tap()
+        let first = app.buttons["fq-rank-1"]
+        XCTAssertTrue(first.waitForExistence(timeout:25))
+        XCTAssertTrue(first.label.contains("在读"))
+        let initial = first.label
+        app.buttons["换一批"].tap()
+        app.segmentedControls.buttons["女频"].tap()
+        app.segmentedControls.buttons["新书榜"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout:25))
+        XCTAssertNotEqual(first.label,initial)
+        shot("番茄女频")
+        app.segmentedControls.buttons["起点中文网"].tap()
+        XCTAssertTrue(app.buttons["plaza-boards"].waitForExistence(timeout:4))
+        XCTAssertTrue(app.staticTexts["月票总榜"].exists)
+        app.segmentedControls.buttons["番茄小说"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout:6))
+        first.tap()
+        let go = app.buttons["在线搜这本书"]
+        XCTAssertTrue(go.waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["番茄下载"].exists)
+        go.tap()
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout:6))
+    }
+
+    func testPlaza() {
+        let tab = app.tabBars.buttons["广场"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 6))
+        tab.tap()
+        app.segmentedControls.buttons["起点中文网"].tap()
+        app.segmentedControls.buttons["男频"].tap()
+        let row = app.buttons["plaza-rank-1"]
+        let pick = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'plaza-pick-'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 24))
+        XCTAssertTrue(pick.waitForExistence(timeout: 24))
+        let first = pick.identifier
+        let male = row.label
+        XCTAssertTrue(male.contains("月票"))
+        shot("广场男频")
+        app.buttons["换一批"].tap()
+        XCTAssertNotEqual(first,pick.identifier)
+        app.segmentedControls.buttons["女频"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout:24))
+        XCTAssertTrue(pick.waitForExistence(timeout:24))
+        XCTAssertTrue(app.segmentedControls.buttons["女频"].isSelected)
+        XCTAssertNotEqual(male,row.label)
+        XCTAssertTrue(row.label.contains("月票"))
+        shot("广场女频")
+        row.tap()
+        let go = app.buttons["在线搜这本书"]
+        XCTAssertTrue(go.waitForExistence(timeout:4))
+        shot("榜单详情")
+        XCTAssertTrue(go.isHittable)
+        go.tap()
+        XCTAssertTrue(go.waitForNonExistence(timeout:5))
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout:6))
+        XCTAssertFalse((app.textFields.firstMatch.value as? String ?? "").isEmpty)
+        shot("带入搜书")
+    }
+
+    func testTabs() {
+        for title in ["发现", "足迹", "我的"] {
+            let tab = app.tabBars.buttons[title]
+            XCTAssertTrue(tab.waitForExistence(timeout: 6))
+            tab.tap()
+            shot(title)
+        }
+    }
+}
