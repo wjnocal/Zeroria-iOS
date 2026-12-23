@@ -166,6 +166,13 @@ struct AllMarksView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var query = ""
     @State private var reading: ReaderRoute?
+
+    private func openReader(_ route: ReaderRoute) {
+        reading = route
+#if targetEnvironment(macCatalyst)
+        library.activeReaderBookID = route.book
+#endif
+    }
     @State private var export: ShareFile?
     var body: some View {
         List {
@@ -176,7 +183,7 @@ struct AllMarksView: View {
                         ForEach(notes) { note in
                             Button {
                                 library.updateProgress(bookID: book.id, chapterIndex: note.chapterIndex, pageIndex: note.pageIndex ?? 0, offset: note.pageStartOffset ?? 0)
-                                reading = ReaderRoute(id: "marks", book: book.id)
+                                openReader(ReaderRoute(id: "marks", book: book.id))
                             } label: {
                                 VStack(alignment: .leading, spacing: 7) {
                                     Text(note.selectedText).lineLimit(4).foregroundStyle(.secondary)
@@ -205,9 +212,11 @@ struct AllMarksView: View {
         }
         .navigationTitle("我的摘录")
         .searchable(text: $query, prompt: "搜索书名、原文或批注")
+#if !targetEnvironment(macCatalyst)
         .fullScreenCover(item: $reading) {
             ReaderView(bookID: $0.book).environmentObject(library)
         }
+#endif
         .sheet(item: $export) { ShareSheet(url: $0.url) }
     }
 }

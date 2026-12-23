@@ -8,6 +8,13 @@ struct ReadingStatsView: View {
     @State private var selected: String?
     @State private var appeared = false
     @State private var reading: ReaderRoute?
+
+    private func openReader(_ route: ReaderRoute) {
+        reading = route
+#if targetEnvironment(macCatalyst)
+        library.activeReaderBookID = route.book
+#endif
+    }
     private struct Bar: Identifiable {
         var id: String
         var minutes: Int
@@ -84,7 +91,7 @@ struct ReadingStatsView: View {
                     Text("翻开第一本书后，阅读记录会显示在这里。").font(.subheadline).foregroundStyle(.secondary)
                 }
                 ForEach(books.prefix(12)) { book in
-                    Button { reading = ReaderRoute(id: "stats", book: book.id) } label: { BookListRow(book: book) }.buttonStyle(PressBook())
+                    Button { openReader(ReaderRoute(id: "stats", book: book.id)) } label: { BookListRow(book: book) }.buttonStyle(PressBook())
                 }
             }.padding(.horizontal, 20).padding(.top, 15).padding(.bottom, 30)
         }
@@ -92,9 +99,11 @@ struct ReadingStatsView: View {
         .animation(reduced ? nil : .snappy, value: period)
         .onChange(of: period) { _, _ in selected = nil }
         .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.56)) { appeared = true } }
+#if !targetEnvironment(macCatalyst)
         .fullScreenCover(item: $reading) {
             ReaderView(bookID: $0.book).environmentObject(library)
         }
+#endif
     }
 
     private func metric(_ value: String, _ label: String) -> some View {

@@ -7,6 +7,7 @@ struct ReaderView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     let bookID: UUID
+    var onClose: (() -> Void)? = nil
     @State private var chapter = 0
     @State private var offset = 0
     @State private var request = 0
@@ -100,7 +101,7 @@ struct ReaderView: View {
                             .crystal(Capsule()).allowsHitTesting(false)
                             .transition(.opacity).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, visible ? 172 : 60)
                     }
-                } else { Button("返回书架") { dismiss() } }
+                } else { Button("返回书架") { closeReader() } }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -173,7 +174,7 @@ struct ReaderView: View {
     private func controls(_ book: BookRecord) -> some View {
         VStack(spacing: 0) {
             HStack {
-                RoundAction("返回书架", "chevron.left") { dismiss() }
+                RoundAction("返回书架", "chevron.left") { closeReader() }
                 Spacer()
                 Text(book.title).font(.subheadline.bold()).lineLimit(1).padding(.horizontal, 16).frame(height: 42).crystal(Capsule())
                 Spacer()
@@ -267,6 +268,10 @@ struct ReaderView: View {
         save()
         library.recordReadingSession(bookID: bookID, startedAt: started)
         self.started = nil
+    }
+
+    private func closeReader() {
+        if let onClose { onClose() } else { dismiss() }
     }
 }
 

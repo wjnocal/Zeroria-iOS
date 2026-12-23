@@ -372,6 +372,14 @@ struct OnlineDownloadsView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var reading: ReaderRoute?
     @State private var removing: OnlineDownloadJob?
+
+    private func openReader(_ route: ReaderRoute) {
+        reading = route
+#if targetEnvironment(macCatalyst)
+        library.activeReaderBookID = route.book
+        dismiss()
+#endif
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -396,7 +404,7 @@ struct OnlineDownloadsView: View {
                             if let error = job.errorMessage { Text(error).font(.caption).foregroundStyle(.red) }
                             HStack {
                                 if library.book(id: job.appendingTo ?? job.id) != nil {
-                                    Button("立即阅读") { reading = ReaderRoute(id: "download", book: job.appendingTo ?? job.id) }.buttonStyle(.bordered)
+                                    Button("立即阅读") { openReader(ReaderRoute(id: "download", book: job.appendingTo ?? job.id)) }.buttonStyle(.bordered)
                                 }
                                 if job.state == .failed || job.state == .paused {
                                     Button("重试") { downloads.retry(job.id) }.buttonStyle(.bordered)
@@ -415,9 +423,11 @@ struct OnlineDownloadsView: View {
                     }
                 }
             }
+#if !targetEnvironment(macCatalyst)
             .fullScreenCover(item: $reading) {
                 ReaderView(bookID: $0.book).environmentObject(library)
             }
+#endif
             .alert("移除下载任务？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { job in
                 Button("取消", role: .cancel) {}
                 Button("移除", role: .destructive) {
@@ -446,6 +456,14 @@ private struct OnlineBookDetailView: View {
     @State private var reading: ReaderRoute?
     @AppStorage("download.format") private var format = BookFileType.txt
     @State private var message: String?
+
+    private func openReader(_ route: ReaderRoute) {
+        reading = route
+#if targetEnvironment(macCatalyst)
+        library.activeReaderBookID = route.book
+        dismiss()
+#endif
+    }
 
     private var job: OnlineDownloadJob? {
         guard let jobID else { return nil }
@@ -492,9 +510,11 @@ private struct OnlineBookDetailView: View {
                     ContentUnavailableView("无法读取", systemImage: "exclamationmark.triangle", description: Text(message ?? "未知错误"))
                 }
             }
+#if !targetEnvironment(macCatalyst)
             .fullScreenCover(item: $reading) {
                 ReaderView(bookID: $0.book).environmentObject(library)
             }
+#endif
             .navigationTitle("书籍详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
@@ -505,7 +525,7 @@ private struct OnlineBookDetailView: View {
     @ViewBuilder
     private func downloadControls(_ detail: OnlineBookDetail) -> some View {
         if let current = library.books.first(where: { $0.title.localizedCaseInsensitiveCompare(detail.title) == .orderedSame }) {
-            Button("立即阅读", systemImage: "book.fill") { reading = ReaderRoute(id: "download", book: current.id) }.buttonStyle(.borderedProminent)
+            Button("立即阅读", systemImage: "book.fill") { openReader(ReaderRoute(id: "download", book: current.id)) }.buttonStyle(.borderedProminent)
         }
         if let job, job.state == .queued || job.state == .running {
             ProgressView(value: job.progress)

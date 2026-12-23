@@ -30,6 +30,13 @@ struct LibraryView: View {
     private func readerRoute(id: String, book: UUID) -> ReaderRoute {
         ReaderRoute(openedInScrollMode: library.archive.preferences.mode == .scroll, id: id, book: book)
     }
+
+    private func openReader(_ route: ReaderRoute) {
+        reading = route
+#if targetEnvironment(macCatalyst)
+        library.activeReaderBookID = route.book
+#endif
+    }
     @FocusState private var focused: Bool
     var discover: () -> Void
     private var categories: [String] {
@@ -99,11 +106,13 @@ struct LibraryView: View {
         .sheet(isPresented: $folders, onDismiss: { if !categories.contains(filter) { filter = "全部" } }) { FolderManager() }
         .sheet(isPresented: $imports) { ImportHistory() }
         .sheet(isPresented: $showGuide) { GuideView() }
+#if !targetEnvironment(macCatalyst)
         .fullScreenCover(item: $reading) { route in
             ReaderView(bookID: route.book)
                 .bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
                 .environmentObject(library)
         }
+#endif
         .alert("移除 \(deleting.count) 本书？", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), presenting: deleting) { ids in
             Button("删除", role: .destructive) {
                 library.deleteBooks(ids)
@@ -160,7 +169,7 @@ struct LibraryView: View {
 
     @ViewBuilder private var banner: some View {
         if let book = featured {
-            Button { reading = readerRoute(id: "resume", book: book.id) } label: {
+            Button { openReader(readerRoute(id: "resume", book: book.id)) } label: {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 9) {
                         Text(book.lastReadAt == nil ? "新入书架" : "上次读到").font(.caption.weight(.medium))
@@ -201,7 +210,7 @@ struct LibraryView: View {
                 ForEach(Classics.collection) { book in
                     Button {
                         library.archive.books.append(book)
-                        reading = readerRoute(id: book.id.uuidString, book: book.id)
+                        openReader(readerRoute(id: book.id.uuidString, book: book.id))
                     } label: { gridItem(book) }.buttonStyle(PressBook()).bookSource(book.id.uuidString, zoom, reduced)
                 }
             }
@@ -254,7 +263,7 @@ struct LibraryView: View {
                         Button {
                             if managing {
                                 if !selected.insert(book.id).inserted { selected.remove(book.id) }
-                            } else { reading = readerRoute(id: book.id.uuidString, book: book.id) }
+                            } else { openReader(readerRoute(id: book.id.uuidString, book: book.id)) }
                         } label: {
                             Group {
                                 if listMode { BookListRow(book: book) } else { gridItem(book) }
@@ -346,7 +355,7 @@ struct LibraryView: View {
             taskRow("添加第一本书", !library.books.isEmpty) { importing = true }
             taskRow("了解翻页与批注", UserDefaults.standard.bool(forKey: "guide.seen")) { showGuide = true }
             taskRow("留下第一条笔记", library.books.contains { !$0.notes.isEmpty }) {
-                if let book = featured { reading = readerRoute(id: "resume", book: book.id) } else { showGuide = true }
+                if let book = featured { openReader(readerRoute(id: "resume", book: book.id)) } else { showGuide = true }
             }
         }.padding(18).background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 20))
     }

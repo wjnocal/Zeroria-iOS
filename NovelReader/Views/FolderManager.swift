@@ -67,10 +67,18 @@ struct ImportHistory: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) var dismiss
     @State private var reading: ReaderRoute?
+
+    private func openReader(_ route: ReaderRoute) {
+        reading = route
+#if targetEnvironment(macCatalyst)
+        library.activeReaderBookID = route.book
+        dismiss()
+#endif
+    }
     var body: some View {
         NavigationStack {
             List(library.books.sorted { $0.createdAt > $1.createdAt }) { book in
-                Button { reading = ReaderRoute(id: "history", book: book.id) } label: {
+                Button { openReader(ReaderRoute(id: "history", book: book.id)) } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(book.title).font(.headline)
                         Text("\(book.origin?.sourceName ?? book.fileType.label) · \(book.createdAt.formatted())")
@@ -81,9 +89,11 @@ struct ImportHistory: View {
             .overlay { if library.books.isEmpty { ContentUnavailableView("尚未添加书籍",systemImage:"books.vertical") } }
             .navigationTitle("导入记录").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
+#if !targetEnvironment(macCatalyst)
             .fullScreenCover(item: $reading) {
                 ReaderView(bookID: $0.book).environmentObject(library)
             }
+#endif
         }
     }
 }

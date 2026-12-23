@@ -11,6 +11,9 @@ final class LibraryStore: ObservableObject {
     @Published var syncStatus = ""
     @Published var syncing = false
     @Published var conflict: ProgressConflict?
+    // Catalyst renders fullScreenCover as a centered card. ContentView uses this route
+    // to place the reader directly over the entire app window.
+    @Published var activeReaderBookID: UUID?
     private var resolutions: [UUID: Bool] = [:]
 
     func sync(automatic: Bool = false) async {
