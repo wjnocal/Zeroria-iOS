@@ -13,6 +13,7 @@ final class OnlineBookService: @unchecked Sendable {
     private static let userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
     private let parser: HTMLDOMParser
     private let session: URLSession
+    private let fanqie = FanqieNativeService()
     let sources: [OnlineBookSource]
 
     @MainActor
@@ -63,6 +64,7 @@ final class OnlineBookService: @unchecked Sendable {
         guard let source = sources.first(where: { $0.id == result.sourceID }) else {
             throw OnlineBookError.invalidSource(result.sourceID)
         }
+        if source.id == "fanqie" { return try await fanqie.metadata(for: result) }
         let detailPage = try await request(urlString: result.url, source: source)
         let bookRule = source.book
         let values = try await parser.details(
@@ -96,6 +98,7 @@ final class OnlineBookService: @unchecked Sendable {
     }
 
     func detail(for item: OnlineBookResult) async throws -> OnlineBookDetail {
+        if item.sourceID == "fanqie" { return try await fanqie.detail(for: item) }
         let (result, introduction) = try await metadata(for: item)
         guard let source = sources.first(where: { $0.id == result.sourceID }) else { throw OnlineBookError.invalidSource(result.sourceID) }
         let chapters = try await tableOfContents(source: source, bookURL: result.url)
@@ -135,6 +138,9 @@ final class OnlineBookService: @unchecked Sendable {
         progress: @MainActor @escaping (_ completed: Int, _ total: Int, _ title: String) -> Void,
         checkpoint: @MainActor @escaping (_ index: Int, _ content: String) throws -> Void = { _, _ in }
     ) async throws -> BookRecord {
+        if detail.source.id == "fanqie" {
+            return try await fanqie.download(detail, existingContents: existingContents, progress: progress, checkpoint: checkpoint)
+        }
         let total = detail.chapters.count
         let parallelism = detail.source.crawl?.parallelism ?? 3
         var contents = Array<String?>(repeating: nil, count: total)
@@ -182,6 +188,7 @@ final class OnlineBookService: @unchecked Sendable {
     }
 
     private func search(source: OnlineBookSource, keyword: String) async throws -> [OnlineBookResult] {
+        if source.id == "fanqie" { return try await fanqie.search(keyword: keyword) }
         guard let rule = source.search, let resultSelector = rule.result, !resultSelector.isEmpty else { return [] }
         let firstPage = try await requestSearch(source: source, keyword: keyword)
         var pages = [firstPage]

@@ -544,7 +544,7 @@ private struct OnlineBookDetailView: View {
                 Text("TXT").tag(BookFileType.txt)
                 Text("EPUB").tag(BookFileType.epub)
             }.pickerStyle(.segmented)
-            Button("后台下载全书", systemImage: "arrow.down.circle.fill", action: download)
+            Button(detail.source.id == "fanqie" ? "番茄原生下载全书" : "后台下载全书", systemImage: "arrow.down.circle.fill", action: download)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
             Text("关闭页面或切到后台不会取消，已完成章节会作为断点保存。")
