@@ -1,6 +1,40 @@
 import CoreFoundation
 import Foundation
 
+enum ChapterSplit: Int, CaseIterable, Sendable {
+    // Values are shared with Android's chapterSplitMode in the WebDAV manifest.
+    case automatic = 0, chinese, arabic, numbered, english, section, volume, prologue
+
+    var label: String {
+        switch self {
+        case .automatic: "自动识别"
+        case .chinese: "第一章"
+        case .arabic: "第1章"
+        case .numbered: "1、标题"
+        case .english: "Chapter 1"
+        case .section: "第一节 / 第1节"
+        case .volume: "第一卷 / 第1卷"
+        case .prologue: "序章 / 楔子 / 后记"
+        }
+    }
+
+    var pattern: String {
+        let prefix: String
+        let number = #"第[\d一二三四五六七八九十百千万零〇两]+"#
+        switch self {
+        case .automatic: prefix = number + #"[章节節卷回部篇話话]|chapter[ \t]+\d+\b"#
+        case .chinese: prefix = "第[一二三四五六七八九十百千万零〇两]+章"
+        case .arabic: prefix = #"第\d+章"#
+        case .numbered: prefix = #"\d+、"#
+        case .english: prefix = #"(?:chapter|chap|ch)[. \t]*\d+"#
+        case .section: prefix = number + "[节節]"
+        case .volume: prefix = number + "卷"
+        case .prologue: prefix = "序章|序言|楔子|引子|正文|番外|后记|後記"
+        }
+        return #"(?im)^[\t 　]*((?:"# + prefix + #")[^\r\n]{0,90})[\t 　]*$"#
+    }
+}
+
 enum TXTParser {
     static func androidSource(in data: Data) -> (name: String, url: String)? {
         let head = String(decoding: data.prefix(4096), as: UTF8.self).replacingOccurrences(of: "\r", with: "")
@@ -8,7 +42,7 @@ enum TXTParser {
         return (String(match.1), String(match.2))
     }
 
-    static func parse(data: Data, fallbackTitle: String) throws -> BookRecord {
+    static func parse(data: Data, fallbackTitle: String, split: ChapterSplit = .automatic) throws -> BookRecord {
         var text = try decode(data)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -29,8 +63,7 @@ enum TXTParser {
             description = String(header.3 ?? "")
             text.removeSubrange(header.range)
         }
-        let pattern = #"(?im)^[\t 　]*((?:第[\d一二三四五六七八九十百千万零〇两]+[章节節卷回部篇話话]|chapter[ \t]+\d+\b)[^\r\n]{0,90})[\t 　]*$"#
-        let expression = try NSRegularExpression(pattern: pattern)
+        let expression = try NSRegularExpression(pattern: split.pattern)
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         let matches = expression.matches(in: text, range: range)
         var chapters: [Chapter] = []
@@ -72,6 +105,59 @@ enum TXTParser {
             bookDescription: description,
             chapters: chapters.flatMap(splitLongText)
         )
+    }
+
+    static func resplit(_ book: BookRecord, using mode: ChapterSplit) throws -> BookRecord {
+        guard book.fileType == .txt, let data = book.originalData, book.pendingDownloadID == nil,
+              book.origin == nil, book.remoteFileType?.hasPrefix("online-") != true else { throw LibraryError.unsupportedFile }
+        let chapters = try parse(data: data, fallbackTitle: book.title, split: mode).chapters
+        let source = try decode(data).replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n") as NSString
+        // Locate the same body text in both layouts before moving progress and annotations.
+        func starts(_ list: [Chapter]) throws -> [Int] {
+            var cursor = 0
+            return try list.map { chapter in
+                let range = source.range(of: chapter.content, options: .literal,
+                                         range: NSRange(location: cursor, length: source.length - cursor))
+                guard range.location != NSNotFound else { throw LibraryError.splitMismatch }
+                cursor = NSMaxRange(range)
+                return range.location
+            }
+        }
+        let old = try starts(book.chapters), new = try starts(chapters)
+        func locate(_ index: Int, _ offset: Int?) -> (Int, Int) {
+            let absolute = (old.indices.contains(index) ? old[index] : 0) + min(source.length, max(0, offset ?? 0))
+            let target = new.lastIndex { $0 <= absolute } ?? 0
+            return (target, min(chapters[target].content.utf16.count, max(0, absolute - new[target])))
+        }
+        var copy = book
+        copy.chapters = chapters
+        copy.chapterSplitMode = mode.rawValue
+        copy.syncContentHash = nil
+        let progress = locate(book.currentChapterIndex, book.currentPageStartOffset)
+        copy.currentChapterIndex = progress.0
+        copy.currentPageStartOffset = progress.1
+        copy.currentPageIndex = 0
+        copy.scrollY = nil
+        for i in copy.bookmarks.indices {
+            let mark = book.bookmarks[i]
+            let (chapter, offset) = locate(mark.chapterIndex, mark.pageStartOffset)
+            copy.bookmarks[i].chapterIndex = chapter
+            copy.bookmarks[i].chapterTitle = chapters[chapter].title
+            copy.bookmarks[i].pageIndex = 0
+            copy.bookmarks[i].pageStartOffset = offset
+            copy.bookmarks[i].updatedAt = Date()
+        }
+        for i in copy.notes.indices {
+            let note = book.notes[i]
+            let (chapter, offset) = locate(note.chapterIndex, note.pageStartOffset)
+            copy.notes[i].chapterIndex = chapter
+            copy.notes[i].chapterTitle = chapters[chapter].title
+            copy.notes[i].pageIndex = 0
+            copy.notes[i].pageStartOffset = offset
+            copy.notes[i].updatedAt = Date()
+        }
+        return copy
     }
 
     // Bound the amount of text that needs to be paginated at once for unstructured TXT.

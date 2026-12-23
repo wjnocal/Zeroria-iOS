@@ -9,6 +9,10 @@ struct ContentView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var plazaSearch: PlazaSearch?
     @State private var tab = 0
+    @StateObject private var releases = AppUpdateChecker()
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+    @AppStorage("appRelease.auto") private var autoCheck = true
     @AppStorage("appearance") private var appearance = 0
     var body: some View {
         TabView(selection: $tab) {
@@ -28,6 +32,28 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
         .tint(Color.pine)
+        .environmentObject(releases)
+        .task(id: phase) {
+            guard phase == .active else { return }
+            if ProcessInfo.processInfo.readerIsTesting {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-ReleaseFixture") {
+                    releases.offer = AppRelease(tag_name: "v99.0", body: "测试更新说明", draft: false, prerelease: false)
+                }
+                #endif
+                return
+            }
+            if autoCheck { await releases.check() }
+        }
+        .alert("发现新版本 \(releases.offer?.id ?? "")", isPresented: Binding(
+            get: { releases.offer != nil }, set: { if !$0 { releases.offer = nil } }
+        ), presenting: releases.offer) { release in
+            Button("查看发布页") { openURL(release.page) }
+            Button("忽略此版本") { UserDefaults.standard.set(release.id, forKey: "appRelease.ignored") }
+            Button("稍后再说", role: .cancel) {}
+        } message: { release in
+            Text(String((release.body ?? "").prefix(480)))
+        }
         .onOpenURL { url in
             guard url.isFileURL else { return }
             tab = 0

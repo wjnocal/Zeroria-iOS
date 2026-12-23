@@ -15,8 +15,10 @@ Zeroria is a native Swift and SwiftUI reader with a Chinese interface. Import a 
 
 ## First steps
 
-- **Bookshelf (书架).** Tap ＋ to import TXT or EPUB files, or open the built-in *Red Cliff Rhapsody* (赤壁赋) to try the reader.
+- **Bookshelf (书架).** Tap ＋ to import TXT, EPUB, CBZ or ZIP image books, or open the built-in *Red Cliff Rhapsody* (赤壁赋) to try the reader.
 - **Reading.** Tap the middle of the page and choose 排版. Switch between sliding pages, page curl and continuous scrolling across chapters. Adjust type size, spacing and margins.
+- **Comics and chapter detection.** Swipe or pinch to read image-based EPUBs and CBZ / ZIP books. For local TXT files, open book details to change the chapter heading pattern and preview the chapter count.
+- **Profile and updates.** Crop your avatar in 我的. The app checks GitHub Releases daily by default. You can turn this off or check manually in 我的.
 - **Notes and exports.** Select text to highlight it, add a note or leave a comment. Long-press a cover and choose 书籍详情与导出 to export a book as TXT or EPUB, or notes and comments as Markdown.
 - **Reading history (足迹).** Review daily, weekly and monthly reading time. Set a daily goal in 我的.
 
@@ -24,7 +26,7 @@ Zeroria is a native Swift and SwiftUI reader with a Chinese interface. Import a 
 
 In 广场, switch between male and female channels. Qidian offers new books, monthly votes and a directory of additional rankings. Fanqie offers featured books and reading and new-release charts by genre. The app displays the first public page; use the original chart link for more.
 
-**The iOS client does not download from Fanqie.** The search button on a book's detail page passes only the title to 发现. Search by title, author or a supported link, then choose a source from the grouped results.
+**Fanqie downloads.** Tap 番茄下载 to preview available chapters, locked or preview-only chapters, and skipped front matter. You can also compare sources by title or enter a Fanqie link or book ID in 发现. Public chapters are available by default. Sign in on the official site through 我的 to request chapters authorized for your account. Switching back to public access stops using your web session for downloads. Sign out on the site to end the session.
 
 Downloads support pause and resume. You can start reading after the first chapter is ready. Background execution depends on iOS scheduling. If a task stops, reopen the app and check its progress. Third-party sites may change or become unavailable. Only access, download and export content you are entitled to use.
 

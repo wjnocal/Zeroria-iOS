@@ -1,5 +1,6 @@
 import Compression
 import Foundation
+import ImageIO
 
 enum EPUBParser {
     private struct ManifestItem {
@@ -30,24 +31,52 @@ enum EPUBParser {
         let spineIDs = captures(#"<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["'][^>]*>"#, in: opf)
         var chapters: [Chapter] = []
 
+        // Match Android's spine order and distinguish an illustrated novel from a comic.
+        var pages = [Chapter]()
+        var firstImage: String?
+        var illustrated = 0, prose = 0, imageCount = 0
         for (index, id) in spineIDs.enumerated() {
-            guard let item = manifest[id], item.mediaType.contains("html") else { continue }
+            guard let item = manifest[id] else { continue }
             let itemPath = normalizedPath(basePath + item.href)
-            guard let chapterData = try archive.data(for: itemPath), let html = decodeText(chapterData) else { continue }
-            var content = htmlToText(html)
-            guard !content.isEmpty else { continue }
-            let chapterTitle = cleanMetadata(firstCapture(#"<title\b[^>]*>(.*?)</title>"#, in: html))
-                ?? firstHeading(in: html)
-                ?? "第 \(index + 1) 章"
-            if content.hasPrefix(chapterTitle + "\n") {
-                content = String(content.dropFirst(chapterTitle.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            var images = [String]()
+            if ComicParser.isImage(itemPath) && archive.contains(itemPath) {
+                images.append(itemPath)
+            } else if item.mediaType.contains("html") || item.mediaType.contains("svg") {
+                guard let chapterData = try archive.data(for: itemPath), let html = decodeText(chapterData) else { continue }
+                for tag in captures(#"(<(?:img|(?:\w+:)?image|object)\b[^>]*>)"#, in: html) {
+                    guard let ref = ["src", "xlink:href", "href", "data"].compactMap({ attribute($0, in: tag) }).first,
+                          !ref.contains(":"), !ref.hasPrefix("//"),
+                          let raw = ref.components(separatedBy: CharacterSet(charactersIn: "?#")).first, !raw.isEmpty else { continue }
+                    let decoded = raw.removingPercentEncoding ?? raw
+                    let path = normalizedPath((decoded.hasPrefix("/") ? "" : parentPath(of: itemPath)) + decoded)
+                    if ComicParser.isImage(path), archive.contains(path) { images.append(path) }
+                }
+                var content = htmlToText(html)
+                if !content.isEmpty {
+                    let heading = cleanMetadata(firstCapture(#"<title\b[^>]*>(.*?)</title>"#, in: html))
+                        ?? firstHeading(in: html) ?? "第 \(index + 1) 章"
+                    if content.hasPrefix(heading + "\n") {
+                        content = String(content.dropFirst(heading.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    chapters.append(Chapter(title: heading, content: content))
+                    if content.utf16.count > 180 { prose += 1 }
+                    if !content.isEmpty, content != heading, Int(content) == nil {
+                        pages.append(Chapter(title: heading, content: "text:" + content))
+                    }
+                }
             }
-            chapters.append(Chapter(title: chapterTitle, content: content))
+            if !images.isEmpty { illustrated += 1 }
+            for path in images {
+                if firstImage == nil { firstImage = path }
+                imageCount += 1
+                pages.append(Chapter(title: "第 \(pages.count + 1) 页", content: "image:" + path))
+            }
         }
-
-        guard !chapters.isEmpty else {
-            throw LibraryError.invalidEPUB("没有找到可阅读的章节")
-        }
+        let imageLed = imageCount >= 2 && imageCount > prose * 3
+            && (illustrated >= chapters.count || imageCount >= chapters.count * 2)
+        let comic = imageCount > 0 && (chapters.isEmpty || imageLed)
+        if comic { chapters = pages }
+        guard !chapters.isEmpty else { throw LibraryError.invalidEPUB("没有找到可阅读的章节") }
 
         var coverData: Data?
         if let coverItem = items.first(where: { $0.properties.contains("cover-image") })
@@ -55,13 +84,14 @@ enum EPUBParser {
             coverData = try archive.data(for: normalizedPath(basePath + coverItem.href))
         }
 
+        if comic, coverData == nil, let firstImage { coverData = try archive.data(for: firstImage) }
         return BookRecord(
             title: title,
             author: author,
-            fileType: .epub,
+            fileType: comic ? .comic : .epub,
             bookDescription: description,
             coverData: coverData,
-            chapters: chapters
+            chapters: chapters, originalData: comic ? data : nil
         )
     }
 
@@ -183,6 +213,48 @@ enum EPUBParser {
     }
 }
 
+enum ComicParser {
+    private static let extensions = Set(["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif"])
+
+    static func isImage(_ path: String) -> Bool {
+        extensions.contains((path.lowercased() as NSString).pathExtension)
+    }
+
+    static func parse(data: Data, fallbackTitle: String) throws -> BookRecord {
+        let archive = try ZIPArchive(data: data)
+        let paths = archive.paths().filter { path in
+            let lower = path.lowercased()
+            guard !lower.hasPrefix("__macosx/"), !lower.hasSuffix("/") else { return false }
+            return isImage(path)
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        guard !paths.isEmpty else { throw LibraryError.invalidEPUB("漫画压缩包中没有图片") }
+        let valid = paths.filter { path in
+            guard let imageData = try? archive.data(for: path),
+                  let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+                  CGImageSourceGetCount(source) > 0,
+                  CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil else { return false }
+            return true
+        }
+        guard !valid.isEmpty else { throw LibraryError.invalidEPUB("漫画压缩包中的图片无法读取") }
+        let cover = try archive.data(for: valid[0])
+        let chapters = valid.enumerated().map { index, path in
+            Chapter(title: "第 \(index + 1) 页", content: "image:\(path)")
+        }
+        return BookRecord(title: fallbackTitle, author: "本地漫画", fileType: .comic,
+                          bookDescription: "图片漫画 · 共 \(chapters.count) 页", coverData: cover, chapters: chapters, originalData: data)
+    }
+
+    static func pageImage(from data: Data, reference: String) -> CGImage? {
+        guard reference.hasPrefix("image:"), let archive = try? ZIPArchive(data: data),
+              let bytes = try? archive.data(for: String(reference.dropFirst(6))),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: 4096]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
 private struct ZIPArchive {
     private struct Entry {
         var compressionMethod: UInt16
@@ -266,6 +338,9 @@ private struct ZIPArchive {
             throw LibraryError.invalidEPUB("不支持 ZIP 压缩方式 \(entry.compressionMethod)")
         }
     }
+
+    func contains(_ path: String) -> Bool { entries[path] != nil }
+    func paths() -> [String] { Array(entries.keys) }
 
     private static func findSignature(_ signature: UInt32, in data: Data) -> Int? {
         guard data.count >= 4 else { return nil }

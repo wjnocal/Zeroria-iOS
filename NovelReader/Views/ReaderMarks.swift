@@ -30,7 +30,9 @@ struct ReaderLibrarySheet: View {
         NavigationStack {
             VStack {
                 Picker("内容", selection: $tab) {
-                    ForEach(ReaderLibraryTab.allCases) { Text($0.rawValue).tag($0) }
+                    let tabs: [ReaderLibraryTab] = library.book(id: bookID)?.fileType == .comic
+                        ? [.chapters, .bookmarks] : ReaderLibraryTab.allCases
+                    ForEach(tabs) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).padding(.horizontal)
                 if let book = library.book(id: bookID) {
                     if tab == .chapters || tab == .search {

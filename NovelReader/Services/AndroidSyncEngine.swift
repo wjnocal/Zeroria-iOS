@@ -259,9 +259,12 @@ enum AndroidSyncEngine {
         if let index {
             archive.books[index].wireID = string(item, "syncId")
             let previous = archive.books[index]
-            let remoteLonger = (payload?.chapters.count ?? 0) > previous.chapters.count
+            // A new split or a comic rebind can legitimately have fewer chapters.
+            let sameLayout = previous.fileType != .comic && string(item, "fileType") != "epub-comic"
+                && (previous.chapterSplitMode ?? 0) == int(item, "chapterSplitMode")
+            let remoteLonger = sameLayout && (payload?.chapters.count ?? 0) > previous.chapters.count
             if previous.updatedAt <= remoteUpdatedAt || keepRemote == true {
-                let keepLonger = previous.chapters.count > (payload?.chapters.count ?? Int.max)
+                let keepLonger = sameLayout && previous.chapters.count > (payload?.chapters.count ?? Int.max)
                 applyBookMetadata(item, payload: keepLonger ? nil : payload, to: &archive.books[index])
                 if keepLonger { archive.books[index].syncContentHash = previous.syncContentHash }
             } else if remoteLonger, let payload {

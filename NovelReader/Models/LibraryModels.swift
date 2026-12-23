@@ -4,9 +4,16 @@ import SwiftUI
 enum BookFileType: String, Codable, CaseIterable {
     case txt
     case epub
+    /// Android-compatible image archive books use the existing epub-comic wire value.
+    case comic = "epub-comic"
     case web
 
-    var label: String { rawValue.uppercased() }
+    var label: String {
+        switch self {
+        case .comic: "漫画"
+        default: rawValue.uppercased()
+        }
+    }
 }
 
 enum LibrarySort: String, CaseIterable, Identifiable {
@@ -113,6 +120,10 @@ struct BookRecord: Identifiable, Codable, Hashable, Sendable {
     var expectedChapters: Int?
     var lastReadAt: Date?
     var originalData: Data?
+
+    var comicExtension: String {
+        originalData?.range(of: Data("META-INF/container.xml".utf8)) != nil ? "epub" : "cbz"
+    }
 
     var progress: Double {
         guard !chapters.isEmpty else { return 0 }
@@ -253,6 +264,7 @@ struct WebDAVConfiguration: Codable, Hashable, Sendable {
 }
 
 enum LibraryError: LocalizedError {
+    case splitMismatch
     case unsupportedFile
     case emptyBook
     case incompleteBook
@@ -262,7 +274,8 @@ enum LibraryError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedFile: "仅支持 TXT 和 EPUB 文件"
+        case .splitMismatch: "原文件和当前正文不一致，已保留原目录。"
+        case .unsupportedFile: "支持 TXT、EPUB、CBZ 和 ZIP 图片书"
         case .incompleteBook: "请先完成未下载完的书籍，再导出完整备份。"
         case .emptyBook: "文件中没有可读取的正文"
         case .invalidEPUB(let reason): "EPUB 解析失败：\(reason)"

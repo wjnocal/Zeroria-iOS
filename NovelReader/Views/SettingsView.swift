@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var releases: AppUpdateChecker
+    @AppStorage("appRelease.auto") private var autoCheck = true
     @State private var showingExporter = false
     @State private var showingImporter = false
     @State private var backupDocument: LibraryBackupDocument?
@@ -15,6 +17,9 @@ struct SettingsView: View {
     @AppStorage("guide.done") private var hidden = false
     @State private var avatar: PhotosPickerItem?
     @State private var background: PhotosPickerItem?
+    @State private var crop: AvatarSelection?
+    @State private var fanqieLogin = false
+    @AppStorage("fanqie.web.enabled") private var fanqieWebEnabled = false
     @State private var pendingBackup: Data?
     @State private var guide = false
     @State private var tasks = false
@@ -25,20 +30,8 @@ struct SettingsView: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        let avatarBytes = library.archive.avatar
                         PhotosPicker(selection: $avatar, matching: .images) {
-                            Group {
-                                if let data = avatarBytes, let image = UIImage(data: data) {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                } else {
-                                    Image(uiImage: UIImage(named: "River.png") ?? UIImage()).resizable().scaledToFill()
-                                        .frame(width: 145, height: 66).offset(x: -29)
-                                }
-                            }
-                            .frame(width: 66, height: 66).clipShape(Circle())
-                            .overlay(alignment: .bottomTrailing) {
-                                Image(systemName: "camera.circle.fill").font(.title3).foregroundStyle(.white, Color.pine)
-                            }
+                            avatarContent
                         }.buttonStyle(.plain).accessibilityLabel("更换头像")
                         VStack(alignment: .leading, spacing: 5) {
                             TextField("昵称", text: $library.archive.userName)
@@ -87,24 +80,56 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("账号") {
+                    Button {
+                        fanqieLogin = true
+                    } label: {
+                        Label(fanqieWebEnabled ? "管理番茄账号" : "登录番茄 SVIP", systemImage: "person.crop.circle.badge.checkmark")
+                    }
+                    Text(fanqieWebEnabled ? "已启用番茄网页登录，目录和章节下载会使用网页授权。" : "登录番茄官网后，可下载账号有权限阅读的章节。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if fanqieWebEnabled {
+                        Button("切回公开章节", role: .destructive) {
+                            fanqieWebEnabled = false
+                        }
+                    }
+                }
+
                 Section("关于") {
                     Button("阅读指南", systemImage: "questionmark.circle") { guide = true }
                     Toggle("显示书架入门清单", isOn: Binding(get: { !hidden }, set: { hidden = !$0 }))
                     LabeledContent("Zeroria", value: "iOS " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
-                    Link("Android 项目", destination: URL(string: "https://github.com/wjnocal/NovelReader")!)
+                    Toggle("每天自动检查 GitHub 更新", isOn: $autoCheck)
+                    Button(releases.checking ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
+                        Task { await releases.check(manual: true) }
+                    }.disabled(releases.checking)
+                    if let status = releases.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    Link("Android 项目", destination: URL(string: "https://github.com/wjnocal/Zeroria-Android")!)
                 }
             }
             .scrollContentBackground(.hidden).background(Color.paper)
             .navigationTitle("我的")
             .onChange(of: avatar) { _, selection in
-                Task { if let data = await selection?.thumbnail(maximum: 480, png: true) { library.setAvatar(data) } }
+                guard let selection else { return }
+                Task {
+                    let bytes = try? await selection.loadTransferable(type: Data.self)
+                    guard avatar == selection else { return }
+                    avatar = nil
+                    prepareAvatar(bytes)
+                }
             }
             .onChange(of: background) { _, selection in
                 Task { if let data = await selection?.thumbnail(maximum: 1400) { wallpaper = data } }
             }
             .sheet(isPresented: $tasks) { OnlineDownloadsView() }
+            .sheet(isPresented: $fanqieLogin) {
+                FanqieLoginView()
+            }
             .sheet(isPresented: $guide) { GuideView() }
             .sheet(isPresented: $typography) { ReaderSettingsSheet(preferences: $library.archive.preferences) }
+            .sheet(item: $crop) { selection in
+                AvatarCropView(image: selection.image) { library.setAvatar($0) }
+            }
             .alert("用备份替换本机书架？", isPresented: Binding(get: { pendingBackup != nil }, set: { _ in pendingBackup = nil }), presenting: pendingBackup) { data in
                 Button("恢复", role: .destructive) {
                     do { try library.restore(from: data) } catch { library.errorMessage = error.localizedDescription }
@@ -143,6 +168,116 @@ struct SettingsView: View {
             }
         }
     }
+
+    private func prepareAvatar(_ data: Data?) {
+        guard let data, let image = UIImage(data: data) else {
+            library.errorMessage = "无法读取图片文件"
+            return
+        }
+        Task {
+            let preview = await image.byPreparingThumbnail(ofSize: CGSize(width: 2048, height: 2048)) ?? image
+            crop = AvatarSelection(image: preview)
+        }
+    }
+
+    private var avatarContent: some View {
+        Group {
+            if let data = library.archive.avatar, let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(uiImage: UIImage(named: "River.png") ?? UIImage()).resizable().scaledToFill()
+                    .frame(width: 145, height: 66).offset(x: -29)
+            }
+        }
+        .frame(width: 66, height: 66).clipShape(Circle())
+        .overlay(alignment: .bottomTrailing) {
+            Image(systemName: "camera.circle.fill").font(.title3).foregroundStyle(.white, Color.pine)
+        }
+    }
+
+}
+
+private struct AvatarSelection: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
+// Preview and export share the same unit square, including after a window resize.
+struct AvatarCrop {
+    var zoom: CGFloat = 1
+    var offset: CGSize = .zero
+
+    func frame(for size: CGSize, side: CGFloat) -> CGRect {
+        let scale = zoom / max(1, min(size.width, size.height))
+        func origin(_ length: CGFloat, _ shift: CGFloat) -> CGFloat {
+            let limit = max(0, (length * scale - 1) / 2)
+            return (min(limit, max(-limit, shift)) - limit) * side
+        }
+        return CGRect(x: origin(size.width, offset.width), y: origin(size.height, offset.height),
+                      width: size.width * scale * side, height: size.height * scale * side)
+    }
+
+    func render(_ image: UIImage) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 480, height: 480), format: format)
+        return renderer.pngData { _ in image.draw(in: frame(for: image.size, side: 480)) }
+    }
+}
+
+private struct AvatarCropView: View {
+    @Environment(\.dismiss) private var dismiss
+    let image: UIImage
+    let onComplete: (Data) -> Void
+    @State private var crop = AvatarCrop()
+    @GestureState private var drag = CGSize.zero
+    @GestureState private var pinch: CGFloat = 1
+
+    private func adjusted(_ translation: CGSize, _ scale: CGFloat, side: CGFloat) -> AvatarCrop {
+        var next = crop
+        next.zoom = min(5, max(1, crop.zoom * scale))
+        next.offset.width += translation.width / side
+        next.offset.height += translation.height / side
+        let bounds = next.frame(for: image.size, side: 1)
+        next.offset = CGSize(width: bounds.midX - 0.5, height: bounds.midY - 0.5)
+        return next
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                GeometryReader { geo in
+                    let side = max(1, min(geo.size.width, geo.size.height, 440))
+                    let rect = adjusted(drag, pinch, side: side).frame(for: image.size, side: side)
+                    Image(uiImage: image).resizable()
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .frame(width: side, height: side)
+                        .clipShape(Circle()).overlay(Circle().stroke(.secondary))
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture().updating($drag) { value, state, _ in state = value.translation }
+                            .onEnded { crop = adjusted($0.translation, 1, side: side) })
+                        .simultaneousGesture(MagnificationGesture().updating($pinch) { value, state, _ in state = value }
+                            .onEnded { crop = adjusted(.zero, $0, side: side) })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Text("拖动调整位置，双指或滑块缩放").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Slider(value: Binding(get: { crop.zoom }, set: { crop = adjusted(.zero, $0 / crop.zoom, side: 1) }),
+                           in: 1...5).accessibilityLabel("缩放")
+                    Button("重置") { crop = AvatarCrop() }
+                }.frame(maxWidth: 440)
+            }
+            .padding()
+            .navigationTitle("头像裁剪").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { onComplete(crop.render(image)); dismiss() }
+                }
+            }
+        }
+    }
 }
 
 struct LibraryBackupDocument: FileDocument {
@@ -166,6 +301,7 @@ struct AllMarksView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var query = ""
     @State private var reading: ReaderRoute?
+
     @State private var export: ShareFile?
     var body: some View {
         List {
@@ -205,7 +341,9 @@ struct AllMarksView: View {
         }
         .navigationTitle("我的摘录")
         .searchable(text: $query, prompt: "搜索书名、原文或批注")
-        .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+        .fullScreenCover(item: $reading) {
+            ReaderView(bookID: $0.book).environmentObject(library)
+        }
         .sheet(item: $export) { ShareSheet(url: $0.url) }
     }
 }

@@ -1,6 +1,7 @@
 // xcode: set sdk=iOS
 
 import XCTest
+import UIKit
 import CoreFoundation
 @testable import NovelReader
 
@@ -21,6 +22,83 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(payload.chapters.map(\.content), book.chapters.map(\.content))
         let txt = try TXTParser.parse(data: BookExport.data(book, format: .txt), fallbackTitle: book.title)
         XCTAssertEqual(txt.chapters.last?.content, book.chapters.last?.content)
+    }
+
+    @MainActor func testComicArchiveImportAndSyncRoundTrip() throws {
+        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 18)).pngData { ctx in
+            ctx.fill(CGRect(x: 0, y: 0, width: 12, height: 18))
+        }
+        let archive = StoredZIP.create(entries: [
+            ("pages/10.png", pixel), ("pages/2.png", pixel), ("__MACOSX/._01.png", pixel),
+            ("pages/corrupt.png", Data("bad data".utf8))
+        ])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".cbz")
+        try archive.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let comic = try BookImporter.importBook(from: url)
+        XCTAssertEqual(comic.fileType, .comic)
+        XCTAssertEqual(comic.chapters.map(\.title), ["第 1 页", "第 2 页"])
+        XCTAssertEqual(comic.chapters.map(\.content), ["image:pages/2.png", "image:pages/10.png"])
+        XCTAssertEqual(comic.comicExtension, "cbz")
+        XCTAssertEqual(BookExport.data(comic, format: .comic), archive)
+        XCTAssertThrowsError(try ComicParser.parse(data: StoredZIP.create(entries: []), fallbackTitle: "空"))
+        let library = LibraryStore()
+        library.archive.books = [comic]
+        library.updateProgress(bookID: comic.id, chapterIndex: 1)
+        let backup = try library.backupData()
+        library.archive.books = []
+        try library.restore(from: backup)
+        XCTAssertEqual(library.books.first?.currentChapterIndex, 1)
+        XCTAssertEqual(library.books.first?.originalData, archive)
+    }
+
+    @MainActor func testComicEPUBSpineAndMixedPages() throws {
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 50)).pngData { _ in }
+        let opf = """
+        <package><manifest>
+        <item id="a" href="pg/p.xhtml" media-type="application/xhtml+xml"/>
+        <item id="b" href="other.png" media-type="image/png"/>
+        </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>
+        """
+        let page = #"<p>前言</p><svg><image xlink:href="../images/a%20b.png#anchor"/></svg>"#
+        let archive = StoredZIP.create(entries: [
+            ("META-INF/container.xml", Data(#"<rootfile full-path="OPS/book.opf"/>"#.utf8)),
+            ("OPS/book.opf", Data(opf.utf8)), ("OPS/other.png", png),
+            ("OPS/images/a b.png", png), ("OPS/pg/p.xhtml", Data(page.utf8))
+        ])
+        let comic = try EPUBParser.parse(data: archive, fallbackTitle: "测试漫画")
+        XCTAssertEqual(comic.syncFileType, "epub-comic")
+        XCTAssertEqual(comic.comicExtension, "epub")
+        XCTAssertEqual(comic.coverData, png)
+        let restored = try AndroidBookArchive.restore(from: AndroidBookArchive.create(book: comic))
+        XCTAssertEqual(restored.original, archive)
+        XCTAssertEqual(restored.chapters.map(\.content), ["text:前言", "image:OPS/images/a b.png", "image:OPS/other.png"])
+        for chapter in restored.chapters.dropFirst() {
+            XCTAssertNotNil(ComicParser.pageImage(from: archive, reference: chapter.content))
+        }
+        let prose = page.replacingOccurrences(of: "前言", with: String(repeating: "正文", count: 150))
+        let novel = StoredZIP.create(entries: [
+            ("META-INF/container.xml", Data(#"<rootfile full-path="OPS/book.opf"/>"#.utf8)),
+            ("OPS/book.opf", Data(opf.utf8)), ("OPS/other.png", png),
+            ("OPS/images/a b.png", png), ("OPS/pg/p.xhtml", Data(prose.utf8))
+        ])
+        XCTAssertEqual(try EPUBParser.parse(data: novel, fallbackTitle: "插图").fileType, .epub)
+    }
+
+    @MainActor func testAvatarCropClampsAndExportsPreview() throws {
+        let size = CGSize(width: 200, height: 100)
+        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+        }
+        let left = AvatarCrop(zoom: 2, offset: CGSize(width: 10, height: 10))
+        let right = AvatarCrop(zoom: 2, offset: CGSize(width: -10, height: -10))
+        XCTAssertEqual(left.frame(for: size, side: 100), CGRect(x: 0, y: 0, width: 400, height: 200))
+        XCTAssertEqual(right.frame(for: size, side: 100), CGRect(x: -300, y: -100, width: 400, height: 200))
+        XCTAssertNotEqual(left.render(image), right.render(image))
+        XCTAssertEqual(UIImage(data: left.render(image))?.size, CGSize(width: 480, height: 480))
     }
 
     @MainActor func testPagination() throws {
@@ -107,8 +185,9 @@ final class ReaderTests: XCTestCase {
 
     @MainActor func testSources() throws {
         let service = try OnlineBookService()
-        XCTAssertEqual(service.sources.count, 31)
-        XCTAssertEqual(service.sources.filter(\.isSearchable).count, 25)
+        XCTAssertEqual(service.sources.count, 32)
+        XCTAssertEqual(service.sources.filter(\.isSearchable).count, 26)
+        XCTAssertEqual(service.sources.filter { $0.id == "fanqie" && $0.isSearchable }.count, 1)
     }
 
     func testChineseTextFormats() throws {
@@ -134,6 +213,29 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(parsed.author,book.author)
         XCTAssertEqual(parsed.chapters.count,2)
         XCTAssertEqual(online.syncFileType,"online-txt")
+    }
+
+    func testResplitKeepsReadingLocationAndNotes() throws {
+        let samples = ["第一章", "第二章", "第2章", "2、标题", "Chap.2", "第二节", "第2卷", "楔子"]
+        for (mode, heading) in zip(ChapterSplit.allCases, samples) {
+            let parsed = try TXTParser.parse(data: Data("开头\n\(heading)\n春风拂过".utf8), fallbackTitle: "本地书", split: mode)
+            XCTAssertEqual(parsed.chapters.last?.title, heading)
+        }
+        let data = Data("1、春\n春风\n2、秋\n秋雨".utf8)
+        var local = try TXTParser.parse(data: data, fallbackTitle: "诗")
+        local.originalData = data
+        let offset = (local.chapters[0].content as NSString).range(of: "秋雨").location
+        local.currentPageStartOffset = offset
+        local.notes = [ReadingNote(chapterIndex: 0, pageStartOffset: offset, chapterTitle: "诗", selectedText: "秋雨", text: "批注")]
+        local.bookmarks = [Bookmark(chapterIndex: 0, pageStartOffset: offset, chapterTitle: "诗", summary: "秋雨")]
+        let updated = try TXTParser.resplit(local, using: .numbered)
+        XCTAssertEqual(updated.chapterSplitMode, 3)
+        XCTAssertEqual(updated.currentChapterIndex, 1)
+        XCTAssertEqual(updated.notes.first?.chapterTitle, "2、秋")
+        XCTAssertEqual(updated.bookmarks.first?.pageStartOffset, 0)
+        XCTAssertEqual(try TXTParser.resplit(updated, using: .automatic).currentPageStartOffset, offset)
+        local.originalData = Data("正文已改".utf8)
+        XCTAssertThrowsError(try TXTParser.resplit(local, using: .numbered))
     }
 
     func testSafeChapterAlignment() {

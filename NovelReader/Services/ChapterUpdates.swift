@@ -58,7 +58,7 @@ enum ChapterMatcher {
             s.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: CharacterSet(charactersIn: "《》 ").union(.whitespacesAndNewlines))
         }
         let author = clean(book.author)
-        return !author.isEmpty && !["未知作者","未知","佚名","匿名","无名氏","暂无","本地 TXT","本地 EPUB","unknown","null"].contains(author)
+        return book.fileType != .comic && !author.isEmpty && !["未知作者","未知","佚名","匿名","无名氏","暂无","本地 TXT","本地 EPUB","unknown","null"].contains(author)
             && clean(book.title) == clean(result.bookName) && author == clean(result.author)
     }
 
@@ -109,7 +109,7 @@ struct BookUpdate: Identifiable {
     func monitor(_ library: LibraryStore) async {
         while !Task.isCancelled {
             if Date().timeIntervalSince(lastCheck ?? .distantPast) >= 3600, let service {
-                for book in library.books where book.pendingDownloadID == nil {
+                for book in library.books where book.fileType != .comic && book.pendingDownloadID == nil {
                     if Task.isCancelled { return }
                     if let origin = book.origin {
                         await check(book, result: origin, manual: false, library: library)
@@ -129,7 +129,7 @@ struct BookUpdate: Identifiable {
     }
 
     func check(_ book: BookRecord, result: OnlineBookResult, manual: Bool, library: LibraryStore, searchID: UUID? = nil) async {
-        guard let service, book.pendingDownloadID == nil, checking.insert(book.id).inserted else { return }
+        guard let service, book.fileType != .comic, book.pendingDownloadID == nil, checking.insert(book.id).inserted else { return }
         defer { checking.remove(book.id) }
         do {
             let detail = try await service.detail(for: result)

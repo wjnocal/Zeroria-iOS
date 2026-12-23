@@ -303,6 +303,120 @@ private struct WebReadingView: View {
     }
 }
 
+final class FanqieWebSession {
+    static let shared = FanqieWebSession()
+    static let home = URL(string: "https://fanqienovel.com/")!
+    private static let enabledKey = "fanqie.web.enabled"
+
+    var enabled: Bool { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+
+    func setEnabled(_ value: Bool) {
+        UserDefaults.standard.set(value, forKey: Self.enabledKey)
+    }
+
+    func hasSessionCookie() async -> Bool {
+        !(await cookieHeader(for: Self.home, requireEnabled: false) ?? "").isEmpty
+    }
+
+    func cookieHeader(for url: URL) async -> String? {
+        await cookieHeader(for: url, requireEnabled: true)
+    }
+
+    @MainActor
+    private func cookieHeader(for url: URL, requireEnabled: Bool) async -> String? {
+        guard let host = url.host?.lowercased(), host == "fanqienovel.com", url.scheme == "https",
+              !requireEnabled || (enabled && FanqieNativeService.isAuthenticatedEndpoint(url)) else { return nil }
+        let cookies = await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        let path = url.path.isEmpty ? "/" : url.path
+        let values = cookies.filter { cookie in
+            let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let domainMatch = host == domain || host.hasSuffix("." + domain)
+            let pathMatch = path == cookie.path || path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
+            return domainMatch && pathMatch && !cookie.name.isEmpty && (cookie.expiresDate ?? .distantFuture) > Date()
+        }.map { "\($0.name)=\($0.value)" }
+        return values.isEmpty ? nil : values.joined(separator: "; ")
+    }
+}
+
+@MainActor
+final class FanqieLoginModel: NSObject, ObservableObject, WKNavigationDelegate {
+    let webView: WKWebView
+    @Published var isLoading = false
+    @Published var title = "番茄官网登录"
+
+    override init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        webView.navigationDelegate = self
+        webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+        webView.load(URLRequest(url: FanqieWebSession.home))
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        isLoading = true
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isLoading = false
+        title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? webView.title! : "番茄官网登录"
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        isLoading = false
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        isLoading = false
+    }
+}
+
+struct FanqieLoginView: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var model = FanqieLoginModel()
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if model.isLoading { ProgressView().controlSize(.small).padding(6) }
+                FanqieLoginWebView(webView: model.webView)
+            }
+            .navigationTitle(model.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { complete() }.fontWeight(.semibold)
+                }
+            }
+            .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("知道了", role: .cancel) { message = nil }
+            } message: { Text(message ?? "") }
+        }
+    }
+
+    private func complete() {
+        Task {
+            guard await FanqieWebSession.shared.hasSessionCookie() else {
+                message = "还没有检测到番茄网页登录状态，请先在网页中完成登录。"
+                return
+            }
+            FanqieWebSession.shared.setEnabled(true)
+            dismiss()
+        }
+    }
+}
+
+private struct FanqieLoginWebView: UIViewRepresentable {
+    let webView: WKWebView
+    func makeUIView(context: Context) -> WKWebView { webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
 private struct WebView: UIViewRepresentable {
     let webView: WKWebView
 

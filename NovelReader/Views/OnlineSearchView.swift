@@ -15,6 +15,7 @@ struct OnlineSearchView: View {
     @AppStorage("online.selectedSources") private var selectedSources = "default"
     @AppStorage("online.history") private var historyData = Data()
     @State private var keyword = ""
+    @AppStorage("online.fanqieOnly") private var fanqieOnly = false
     @State private var showingSources = false
     @State private var showingDownloads = false
     @State private var selectedGroup: OnlineBookResultGroup?
@@ -26,6 +27,7 @@ struct OnlineSearchView: View {
     private var history: [String] { (try? JSONDecoder().decode([String].self, from: historyData)) ?? [] }
     private var activeSourceIDs: Set<String> {
         let searchable = model.sources.filter(\.isSearchable)
+        if fanqieOnly { return ["fanqie"] }
         if selectedSources == "default" { return Set(searchable.filter { $0.defaultSelected != false }.map(\.id)) }
         if selectedSources == "*" { return Set(searchable.map(\.id)) }
         return Set(selectedSources.split(separator: ",").map(String.init)).intersection(Set(searchable.map(\.id)))
@@ -35,7 +37,7 @@ struct OnlineSearchView: View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("书名、作者或详情页网址", text: $keyword)
+                TextField("书名、作者、作品链接或番茄 ID", text: $keyword)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($focused).submitLabel(.search).onSubmit(search)
                 if !keyword.isEmpty {
@@ -46,8 +48,16 @@ struct OnlineSearchView: View {
                 }.disabled(keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("搜索")
             }.padding(.leading, 17).padding(.trailing, 8).frame(height: 52).crystal(Capsule()).padding(.horizontal, 20)
             HStack {
-                Button("书源 \(activeSourceIDs.count)", systemImage: "slider.horizontal.3") { showingSources = true }
+                Button("书源 \(activeSourceIDs.count)", systemImage: "slider.horizontal.3") { fanqieOnly = false; showingSources = true }
                 Spacer()
+                if !model.isSearching {
+                    Button {
+                        fanqieOnly.toggle()
+                    } label: {
+                        Label("只搜番茄", systemImage: fanqieOnly ? "checkmark.circle.fill" : "circle")
+                    }
+                    Spacer()
+                }
                 if model.isSearching {
                     Button("停止", role: .destructive) { model.cancelSearch() }
                     Spacer()
@@ -140,7 +150,7 @@ struct OnlineSearchView: View {
         focused = false
         let value = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        if value.lowercased().hasPrefix("https://") || value.lowercased().hasPrefix("http://") {
+        if FanqieNativeService.result(from: value) != nil || value.lowercased().hasPrefix("https://") || value.lowercased().hasPrefix("http://") {
             detailRequest = OnlineDetailRequest(directURL: value)
             return
         }
@@ -372,6 +382,7 @@ struct OnlineDownloadsView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var reading: ReaderRoute?
     @State private var removing: OnlineDownloadJob?
+
     var body: some View {
         NavigationStack {
             Group {
@@ -415,7 +426,9 @@ struct OnlineDownloadsView: View {
                     }
                 }
             }
-            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .fullScreenCover(item: $reading) {
+                ReaderView(bookID: $0.book).environmentObject(library)
+            }
             .alert("移除下载任务？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { job in
                 Button("取消", role: .cancel) {}
                 Button("移除", role: .destructive) {
@@ -444,6 +457,9 @@ private struct OnlineBookDetailView: View {
     @State private var reading: ReaderRoute?
     @AppStorage("download.format") private var format = BookFileType.txt
     @State private var message: String?
+    @State private var fanqieLogin = false
+    @State private var detailRevision = 0
+
 
     private var job: OnlineDownloadJob? {
         guard let jobID else { return nil }
@@ -469,8 +485,26 @@ private struct OnlineBookDetailView: View {
                             if !detail.introduction.isEmpty {
                                 Text(detail.introduction).font(.body).foregroundStyle(.secondary)
                             }
-                            Label("共 \(detail.chapters.count) 章 · 最多 \(detail.source.crawl?.parallelism ?? 3) 章并行", systemImage: "list.bullet.rectangle")
-                                .font(.headline)
+                            if detail.source.id == "fanqie" {
+                                Label("可下载 \(detail.chapters.count) 章", systemImage: "list.bullet.rectangle")
+                                    .font(.headline)
+                                Text("锁定或试读 \(detail.lockedChapterCount) 章 · 已跳过封面及版权页 \(detail.skippedChapterCount) 页")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                if FanqieWebSession.shared.enabled {
+                                    Label("已启用番茄 SVIP 网页登录", systemImage: "checkmark.shield.fill")
+                                        .font(.footnote).foregroundStyle(.green)
+                                } else {
+                                    Button("登录番茄 SVIP 以读取授权章节", systemImage: "person.crop.circle.badge.checkmark") {
+                                        fanqieLogin = true
+                                    }
+                                    .buttonStyle(.bordered)
+                                    Text("未登录时仅下载公开章节，登录后会自动刷新目录。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Label("共 \(detail.chapters.count) 章 · 最多 \(detail.source.crawl?.parallelism ?? 3) 章并行", systemImage: "list.bullet.rectangle")
+                                    .font(.headline)
+                            }
                             VStack(alignment: .leading, spacing: 9) {
                                 ForEach(Array(detail.chapters.prefix(6).enumerated()), id: \.element.id) { index, chapter in
                                     Text("\(index + 1). \(chapter.title)").lineLimit(1)
@@ -478,7 +512,11 @@ private struct OnlineBookDetailView: View {
                                 if detail.chapters.count > 6 { Text("…以及其余 \(detail.chapters.count - 6) 章").foregroundStyle(.secondary) }
                             }
                             .font(.subheadline)
-                            downloadControls(detail)
+                            if detail.chapters.isEmpty {
+                                Text("当前没有可下载的章节").foregroundStyle(.secondary)
+                            } else {
+                                downloadControls(detail)
+                            }
                             if let message {
                                 Text(message).font(.footnote)
                                     .foregroundStyle(message.hasPrefix("已") ? .green : .red)
@@ -490,11 +528,19 @@ private struct OnlineBookDetailView: View {
                     ContentUnavailableView("无法读取", systemImage: "exclamationmark.triangle", description: Text(message ?? "未知错误"))
                 }
             }
-            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .fullScreenCover(item: $reading) {
+                ReaderView(bookID: $0.book).environmentObject(library)
+            }
             .navigationTitle("书籍详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .task(id: request.id) { await loadDetail() }
+            .task(id: "\(request.id)-\(detailRevision)") { await loadDetail() }
+            .sheet(isPresented: $fanqieLogin) {
+                FanqieLoginView()
+                    .onDisappear {
+                        if FanqieWebSession.shared.enabled { detailRevision += 1 }
+                    }
+            }
         }
     }
 
@@ -520,7 +566,7 @@ private struct OnlineBookDetailView: View {
                 Text("TXT").tag(BookFileType.txt)
                 Text("EPUB").tag(BookFileType.epub)
             }.pickerStyle(.segmented)
-            Button("后台下载全书", systemImage: "arrow.down.circle.fill", action: download)
+            Button(detail.source.id == "fanqie" ? "下载可读章节" : "后台下载全书", systemImage: "arrow.down.circle.fill", action: download)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
             Text("关闭页面或切到后台不会取消，已完成章节会作为断点保存。")
@@ -529,6 +575,9 @@ private struct OnlineBookDetailView: View {
     }
 
     private func loadDetail() async {
+        isLoading = true
+        message = nil
+        detail = nil
         guard let service else {
             message = OnlineBookError.missingSourceFile.localizedDescription
             isLoading = false

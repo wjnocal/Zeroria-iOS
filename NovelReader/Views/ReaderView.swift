@@ -32,6 +32,17 @@ struct ReaderView: View {
     private var marked: Bool { library.isBookmarked(bookID: bookID, chapterIndex: chapter, pageIndex: page, offset: offset) }
 
     var body: some View {
+        Group {
+            if book?.fileType == .comic {
+                ComicReaderView(bookID: bookID, onClose: { dismiss() })
+                    .environmentObject(library)
+            } else {
+                textReaderBody
+            }
+        }
+    }
+
+    private var textReaderBody: some View {
         GeometryReader { geo in
             let size = CGSize(width: max(60, geo.size.width - p.pageMargin * 2), height: max(90, geo.size.height - 82))
             ZStack {
@@ -263,6 +274,140 @@ struct ReaderView: View {
         save()
         library.recordReadingSession(bookID: bookID, startedAt: started)
         self.started = nil
+    }
+}
+
+private struct ComicReaderView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.scenePhase) private var phase
+    let bookID: UUID
+    let onClose: () -> Void
+    @State private var page = 0
+    @State private var visible = true
+    @State private var catalog = false
+    @State private var started: Date?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let book = library.book(id: bookID), let chapter = book.chapters[safe: page] {
+                ComicPage(chapter: chapter, archive: book.originalData, jump: { jump(page + $0, book) })
+                    .id(chapter.id)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation { visible.toggle() } }
+                if visible {
+                    VStack(spacing: 0) {
+                        HStack {
+                            RoundAction("返回书架", "chevron.left") { onClose() }
+                            Spacer()
+                            Text(book.title).font(.headline).lineLimit(1)
+                            Spacer()
+                            let marked = library.isBookmarked(bookID: bookID, chapterIndex: page, pageIndex: 0)
+                            RoundAction(marked ? "删除书签" : "添加书签", marked ? "bookmark.fill" : "bookmark") {
+                                library.toggleBookmark(bookID: bookID, chapterIndex: page, pageIndex: 0, summary: book.title)
+                            }
+                            RoundAction("漫画目录", "list.bullet") { catalog = true }
+                        }
+                        .padding(.horizontal).padding(.vertical, 7).background(.black.opacity(0.82))
+                        Spacer()
+                        HStack(spacing: 12) {
+                            Button { jump(page - 1, book) } label: {
+                                Image(systemName: "chevron.left").frame(width: 40, height: 44)
+                            }.disabled(page == 0).accessibilityLabel("上一页")
+                            if book.chapters.count > 1 {
+                                Slider(value: Binding(get: { Double(page) }, set: { jump(Int($0.rounded()), book) }),
+                                       in: 0...Double(book.chapters.count - 1), step: 1)
+                            }
+                            Text("\(page + 1) / \(book.chapters.count)").font(.footnote.monospacedDigit())
+                            Button { jump(page + 1, book) } label: {
+                                Image(systemName: "chevron.right").frame(width: 40, height: 44)
+                            }.disabled(page == book.chapters.count - 1).accessibilityLabel("下一页")
+                        }
+                        .padding(.horizontal).padding(.vertical, 7).background(.black.opacity(0.82))
+                    }
+                    .foregroundStyle(.white).tint(.white)
+                }
+            } else {
+                Button("返回书架", action: onClose)
+            }
+        }
+        .statusBarHidden(true)
+        .sheet(isPresented: $catalog) {
+            ReaderLibrarySheet(bookID: bookID, initial: .chapters, chapter: page) { index, _ in
+                if let book = library.book(id: bookID) { jump(index, book) }
+            }
+        }
+        .onAppear {
+            if let book = library.book(id: bookID) { jump(book.currentChapterIndex, book) }
+            started = Date()
+        }
+        .onChange(of: phase) { _, value in
+            if value == .active { started = Date() } else { finish() }
+        }
+        .onDisappear { finish() }
+    }
+
+    private func jump(_ index: Int, _ book: BookRecord) {
+        guard book.chapters.indices.contains(index) else { return }
+        page = index
+        library.updateProgress(bookID: bookID, chapterIndex: page)
+    }
+
+    private func finish() {
+        guard let started else { return }
+        library.recordReadingSession(bookID: bookID, startedAt: started)
+        self.started = nil
+    }
+}
+
+private struct ComicPage: View {
+    let chapter: Chapter
+    let archive: Data?
+    let jump: (Int) -> Void
+    @State private var image: CGImage?
+    @State private var loading = true
+    @State private var zoom: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                Group {
+                    if chapter.content.hasPrefix("text:") {
+                        Text(String(chapter.content.dropFirst(5))).font(.title3).lineSpacing(7)
+                            .padding(.horizontal, 24).padding(.vertical, 70).frame(width: geo.size.width)
+                    } else if let image {
+                        Image(decorative: image, scale: 1)
+                            .resizable().scaledToFit()
+                            .frame(width: geo.size.width * min(5, max(1, zoom * pinch)))
+                    } else if loading {
+                        ProgressView().tint(.white)
+                    } else {
+                        Text("无法读取漫画页面，请重新关联原文件")
+                    }
+                }
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            }
+            .foregroundStyle(.white)
+            .simultaneousGesture(MagnificationGesture()
+                .updating($pinch) { value, state, _ in state = value }
+                .onEnded { zoom = min(5, max(1, zoom * $0)) })
+            .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { drag in
+                let delta = drag.translation
+                if zoom == 1, abs(delta.width) > max(55, abs(delta.height) * 1.5) {
+                    jump(delta.width < 0 ? 1 : -1)
+                }
+            })
+        }
+        .task {
+            guard let archive, chapter.content.hasPrefix("image:") else { loading = false; return }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                ComicParser.pageImage(from: archive, reference: chapter.content)
+            }.value
+            guard !Task.isCancelled else { return }
+            image = decoded
+            loading = false
+        }
     }
 }
 

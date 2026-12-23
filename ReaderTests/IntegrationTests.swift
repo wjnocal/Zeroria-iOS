@@ -190,6 +190,86 @@ final class IntegrationTests: XCTestCase {
         } catch is AndroidBookArchiveError {}
     }
 
+    func testReleaseCheck() async throws {
+        let session = Fixture.session()
+        defer { session.invalidateAndCancel(); Fixture.respond = nil }
+        Fixture.respond = { request in
+            XCTAssertEqual(request.url?.path, "/repos/wjnocal/Zeroria-iOS/releases/latest")
+            return (200, Data(#"{"tag_name":"v3.410","draft":false,"prerelease":false}"#.utf8), 0)
+        }
+        let latest = try await AppRelease.latest(session: session)
+        let release = try XCTUnwrap(latest)
+        XCTAssertTrue(release.newer(than: "3.406"))
+        XCTAssertFalse(release.newer(than: "3.410.0"))
+        XCTAssertFalse(release.newer(than: "4.0"))
+        XCTAssertNil(AppRelease.version("3.410-beta"))
+        XCTAssertFalse(AppRelease(tag_name: "v5.0", body: nil, draft: false, prerelease: true).newer(than: "4.0"))
+        Fixture.respond = { _ in (404, Data(), 0) }
+        let missing = try await AppRelease.latest(session: session)
+        XCTAssertNil(missing)
+    }
+
+    @MainActor func testFanqieSearchFallbackAndOrder() async throws {
+        let session = Fixture.session()
+        defer { session.invalidateAndCancel(); Fixture.respond = nil }
+        Fixture.respond = { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            if request.url?.host == "novel.snssdk.com" { return (503, Data(), 0) }
+            XCTAssertEqual(request.url?.host, "api-lf.fanqiesdk.com")
+            let body = #"{"data":{"ret_data":[{"book_data":[{"book_id":"12345678901","book_name":"甲"},{"book_id":"12345678901","book_name":"重复"}]},{"book_id":12345678902,"book_name":"乙"}]}}"#
+            return (200, Data(body.utf8), 0)
+        }
+        let service = try OnlineBookService(session: session)
+        let results = try await service.search(keyword: "测试", sourceIDs: ["fanqie"]) { _ in }
+        XCTAssertEqual(results.map(\.bookName), ["甲", "乙"])
+    }
+
+    @MainActor func testFanqieLinkCountsAndLegacyQueue() async throws {
+        let id = "1234567890123456789"
+        XCTAssertNil(FanqieNativeService.result(from: "https://example.invalid/\(id)"))
+        XCTAssertEqual(FanqieNativeService.result(from: id)?.url, "https://fanqienovel.com/page/" + id)
+        let session = Fixture.session()
+        let previous = FanqieWebSession.shared.enabled
+        FanqieWebSession.shared.setEnabled(false)
+        defer {
+            FanqieWebSession.shared.setEnabled(previous)
+            session.invalidateAndCancel()
+            Fixture.respond = nil
+        }
+        Fixture.respond = { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            let page = #"window.__INITIAL_STATE__={"page":{"bookId":"1234567890123456789","bookName":"测试"}}"#
+            let toc = """
+            {"data":{"allItemIds":["10000000001","10000000002","10000000003","10000000004"],"chapterListWithVolume":[[
+                {"title":"封面","itemId":"10000000001","isChapterLock":false,"needPay":0},
+                {"title":"开始","itemId":"10000000002","isChapterLock":false,"needPay":0,"realChapterOrder":"2"},
+                {"title":"锁定","itemId":"10000000003","isChapterLock":true,"needPay":"1"},
+                {"title":"预览","itemId":"10000000004","isChapterLock":false,"needPay":0,"isPreview":true}
+            ]]}}
+            """
+            if request.url?.path == "/reader/10000000002" {
+                let chapter = #"window.__INITIAL_STATE__={"reader":{"chapterData":{"bookId":"1234567890123456789","title":"开始","itemId":"10000000002","isChapterLock":false,"needPay":0,"content":"<p>测试文字</p>"}}}"#
+                return (200, Data(chapter.utf8), 0)
+            }
+            return (200, Data((request.url!.path.hasPrefix("/page/") ? page : toc).utf8), 0)
+        }
+        let service = try OnlineBookService(session: session)
+        let detail = try await service.detail(forBookURL: "https://www.fanqienovel.com/page/\(id)?from=share")
+        XCTAssertEqual(detail.chapters.map(\.title), ["开始"])
+        XCTAssertEqual(detail.lockedChapterCount, 2)
+        XCTAssertEqual(detail.skippedChapterCount, 1)
+        let downloaded = try await service.download(detail, progress: { _, _, _ in })
+        XCTAssertTrue(downloaded.chapters.first?.content.contains("测试文字") == true)
+        XCTAssertTrue(FanqieNativeService.isAuthenticatedEndpoint(URL(string: detail.chapters[0].url)!))
+        XCTAssertFalse(FanqieNativeService.isAuthenticatedEndpoint(URL(string: "https://badfanqienovel.com/reader/10000000002")!))
+        XCTAssertFalse(FanqieNativeService.isAuthenticatedEndpoint(URL(string: detail.result.url)!))
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(detail)) as? [String: Any])
+        legacy.removeValue(forKey: "lockedChapterCount")
+        legacy.removeValue(forKey: "skippedChapterCount")
+        let restored = try JSONDecoder().decode(OnlineBookDetail.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(restored.lockedChapterCount + restored.skippedChapterCount, 0)
+    }
+
     @MainActor func testSearchProgressAndResume() async throws {
         var requests = [String:Int]()
         Fixture.respond = { request in

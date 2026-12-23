@@ -1,6 +1,11 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import PhotosUI
+import UniformTypeIdentifiers
+
+private let importableBookTypes: [UTType] = [
+    .plainText, UTType(filenameExtension: "epub") ?? .data,
+    UTType(filenameExtension: "cbz") ?? .zip, .zip
+]
 
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
@@ -30,6 +35,7 @@ struct LibraryView: View {
     private func readerRoute(id: String, book: UUID) -> ReaderRoute {
         ReaderRoute(openedInScrollMode: library.archive.preferences.mode == .scroll, id: id, book: book)
     }
+
     @FocusState private var focused: Bool
     var discover: () -> Void
     private var categories: [String] {
@@ -88,7 +94,7 @@ struct LibraryView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { if managing { selectionBar } }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, UTType(filenameExtension: "epub") ?? .data], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: importableBookTypes, allowsMultipleSelection: true) { result in
             do {
                 let urls = try result.get()
                 filter = "全部"
@@ -100,7 +106,9 @@ struct LibraryView: View {
         .sheet(isPresented: $imports) { ImportHistory() }
         .sheet(isPresented: $showGuide) { GuideView() }
         .fullScreenCover(item: $reading) { route in
-            ReaderView(bookID: route.book).bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
+            ReaderView(bookID: route.book)
+                .bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
+                .environmentObject(library)
         }
         .alert("移除 \(deleting.count) 本书？", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), presenting: deleting) { ids in
             Button("删除", role: .destructive) {
@@ -174,7 +182,7 @@ struct LibraryView: View {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(library.books.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
-                        Text("从文件添加 TXT 或 EPUB").font(.caption)
+                        Text("从文件添加 TXT、EPUB 或 CBZ / ZIP 漫画").font(.caption)
                         bannerAction("导入书籍")
                     }
                 }
@@ -399,6 +407,16 @@ private struct BookDetailSheet: View {
     @State private var replacing = false
     @State private var replacement: BookRecord?
     @State private var loadingFile = false
+    @State private var splitPreview: BookRecord?
+
+    private func previewSplit(_ book: BookRecord, _ mode: ChapterSplit) {
+        loadingFile = true
+        Task {
+            defer { loadingFile = false }
+            do { splitPreview = try await Task.detached { try TXTParser.resplit(book, using: mode) }.value }
+            catch { failure = error.localizedDescription }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -415,7 +433,7 @@ private struct BookDetailSheet: View {
                             }
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(book.author).foregroundStyle(.secondary)
-                                Label("\(book.chapters.count) 章", systemImage: "list.number")
+                                Label("\(book.chapters.count) " + (book.fileType == .comic ? "页" : "章"), systemImage: "list.number")
                                 Label(book.fileType.label, systemImage: "doc")
                                 Label("\(Int(book.progress * 100))%", systemImage: "chart.line.uptrend.xyaxis")
                             }
@@ -425,6 +443,18 @@ private struct BookDetailSheet: View {
                         TextField("书名", text: $title)
                         TextField("作者", text: $author)
                         TextField("分类", text: $category)
+                    }
+                    if book.fileType == .txt, book.originalData != nil, book.origin == nil,
+                       book.remoteFileType?.hasPrefix("online-") != true, book.pendingDownloadID == nil {
+                        Section("TXT 目录") {
+                            Menu {
+                                ForEach(ChapterSplit.allCases, id: \.rawValue) { mode in
+                                    Button(mode.label) { previewSplit(book, mode) }
+                                }
+                            } label: {
+                                LabeledContent("分章关键词", value: (ChapterSplit(rawValue: book.chapterSplitMode ?? 0) ?? .automatic).label)
+                            }.disabled(loadingFile)
+                        }
                     }
                     if let origin = book.origin {
                         Section("在线连载") {
@@ -436,7 +466,7 @@ private struct BookDetailSheet: View {
                         }
                     }
                     Section("导出") {
-                        ForEach(BookExport.allCases) { format in
+                        ForEach(BookExport.allCases.filter { book.fileType == .comic ? ($0 == .comic || $0 == .md) : $0 != .comic }) { format in
                             Button(format.label, systemImage: "square.and.arrow.up") {
                                 exporting = true
                                 Task {
@@ -486,7 +516,7 @@ private struct BookDetailSheet: View {
                 Button("删除", role: .destructive) { library.deleteBooks([bookID]); dismiss() }
                 Button("取消", role: .cancel) {}
             }
-            .fileImporter(isPresented: $replacing, allowedContentTypes: [.plainText, UTType(filenameExtension: "epub") ?? .data]) { result in
+            .fileImporter(isPresented: $replacing, allowedContentTypes: importableBookTypes) { result in
                 guard case .success(let file) = result else { return }
                 loadingFile = true
                 Task {
@@ -494,6 +524,18 @@ private struct BookDetailSheet: View {
                     do { replacement = try await Task.detached { try BookImporter.importBook(from: file) }.value }
                     catch { failure = error.localizedDescription }
                 }
+            }
+            .alert("应用新目录？", isPresented: Binding(get: { splitPreview != nil }, set: { if !$0 { splitPreview = nil } }), presenting: splitPreview) { preview in
+                Button("取消", role: .cancel) {}
+                Button("应用") {
+                    guard library.book(id: bookID)?.updatedAt == preview.updatedAt else {
+                        failure = "书籍已变更，请重新分章"
+                        return
+                    }
+                    library.updateBook(id: bookID) { $0 = preview }
+                }
+            } message: { preview in
+                Text("共 \(preview.chapters.count) 章。将按原文位置调整进度、书签和笔记。")
             }
             .alert("替换本书正文？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { new in
                 Button("取消", role: .cancel) {}
@@ -553,7 +595,7 @@ struct GuideView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     RiverBanner { Text("阅读指南").readingTitle(26) }
-                    row("folder", "把书带进来", "点书架右上角的加号，可一次导入多本 TXT 和 EPUB。长按书封可以分类、换封面或导出。")
+                    row("folder", "把书带进来", "点书架右上角的加号，可一次导入多本 TXT、EPUB 或 CBZ / ZIP 漫画。长按书封可以分类、换封面或导出。")
                     row("hand.tap", "翻页与目录", "轻点屏幕中央呼出菜单。分页模式左右滑动或点两侧翻页。在排版中切换滚动模式。")
                     row("highlighter", "标记一句话", "长按正文，拖动选择范围，再选「记笔记」或「评论」。在目录中可查阅、回复和删除。")
                     row("arrow.down.circle", "边下边读", "在发现页搜书，选定书源和格式。首章下载后即可阅读。系统暂停后台任务时会保留进度。")

@@ -5,6 +5,8 @@ final class ReaderUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchArguments = ["-ReaderUITest", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
+        if name.contains("testRelease") { app.launchArguments.append("-ReleaseFixture") }
+        if name.contains("testComic") { app.launchArguments.append("-ComicFixture") }
         if name.contains("testAcrossChapters") { app.launchArguments.append("-LongScrollFixture") }
         if name.contains("testPlaza") {
             try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1", "广场联网交互验证")
@@ -22,6 +24,34 @@ final class ReaderUITests: XCTestCase {
 
     func tap(_ x: CGFloat, _ y: CGFloat) {
         app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+    }
+
+    func testReleasePromptDismissal() {
+        let prompt = app.alerts.firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 6))
+        XCTAssertTrue(prompt.buttons["查看发布页"].exists)
+        XCTAssertTrue(prompt.buttons["忽略此版本"].exists)
+        prompt.buttons["稍后再说"].tap()
+        XCTAssertTrue(app.staticTexts["我的书架"].waitForExistence(timeout: 4))
+    }
+
+    func testComicPagingAndResume() {
+        let comic = app.staticTexts["江畔画册"].firstMatch
+        XCTAssertTrue(comic.waitForExistence(timeout: 6))
+        comic.tap()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 5))
+        app.buttons["下一页"].tap()
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["无法读取漫画页面，请重新关联原文件"].exists)
+        app.buttons["添加书签"].tap()
+        XCTAssertTrue(app.buttons["删除书签"].waitForExistence(timeout: 3))
+        app.buttons["返回书架"].tap()
+        XCTAssertTrue(app.staticTexts["我的书架"].waitForExistence(timeout: 5))
+        comic.tap()
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["删除书签"].exists)
+        app.buttons["上一页"].tap()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 4))
     }
 
     func testReader() {
@@ -145,9 +175,13 @@ final class ReaderUITests: XCTestCase {
         first.tap()
         let go = app.buttons["在线搜这本书"]
         XCTAssertTrue(go.waitForExistence(timeout:5))
-        XCTAssertFalse(app.buttons["番茄下载"].exists)
-        go.tap()
-        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout:6))
+        let download = app.buttons["番茄下载"]
+        XCTAssertTrue(download.waitForExistence(timeout: 5))
+        download.tap()
+        XCTAssertTrue(app.navigationBars["书籍详情"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["下载可读章节"].waitForExistence(timeout: 25))
+        app.buttons["关闭"].firstMatch.tap()
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 6))
     }
 
     func testPlaza() {

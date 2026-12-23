@@ -100,6 +100,15 @@ final class LibraryStore: ObservableObject {
             archive = LibraryArchive(books:[BookRecord(title:"江畔纪行",author:"测试",fileType:.txt,chapters:chapters)],
                                      preferences:ReaderPreferences(mode:.scroll))
         }
+        if ProcessInfo.processInfo.arguments.contains("-ReaderUITest"),
+           ProcessInfo.processInfo.arguments.contains("-ComicFixture"),
+           let image = Bundle.main.url(forResource: "River", withExtension: "png"),
+           let data = try? Data(contentsOf: image) {
+            let zip = StoredZIP.create(entries: [("1.png", data), ("2.png", data)])
+            if let comic = try? ComicParser.parse(data: zip, fallbackTitle: "江畔画册") {
+                archive = LibraryArchive(books: [comic])
+            }
+        }
         #endif
     }
 
@@ -145,6 +154,7 @@ final class LibraryStore: ObservableObject {
             copy.coverData = new.coverData ?? old.coverData
             copy.originalData = new.originalData
             copy.fileType = new.fileType
+            copy.chapterSplitMode = new.chapterSplitMode
             copy.bookDescription = new.bookDescription
             copy.origin = nil
             copy.remoteFileType = nil

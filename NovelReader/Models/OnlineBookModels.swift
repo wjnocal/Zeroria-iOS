@@ -137,6 +137,40 @@ struct OnlineBookDetail: Identifiable, Codable, Sendable {
     var category: String
     var introduction: String
     var chapters: [OnlineChapterReference]
+    var lockedChapterCount: Int = 0
+    var skippedChapterCount: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case result, source, title, author, category, introduction, chapters
+        case lockedChapterCount, skippedChapterCount
+    }
+
+    init(result: OnlineBookResult, source: OnlineBookSource, title: String, author: String,
+         category: String, introduction: String, chapters: [OnlineChapterReference],
+         lockedChapterCount: Int = 0, skippedChapterCount: Int = 0) {
+        self.result = result
+        self.source = source
+        self.title = title
+        self.author = author
+        self.category = category
+        self.introduction = introduction
+        self.chapters = chapters
+        self.lockedChapterCount = lockedChapterCount
+        self.skippedChapterCount = skippedChapterCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        result = try values.decode(OnlineBookResult.self, forKey: .result)
+        source = try values.decode(OnlineBookSource.self, forKey: .source)
+        title = try values.decode(String.self, forKey: .title)
+        author = try values.decode(String.self, forKey: .author)
+        category = try values.decode(String.self, forKey: .category)
+        introduction = try values.decode(String.self, forKey: .introduction)
+        chapters = try values.decode([OnlineChapterReference].self, forKey: .chapters)
+        lockedChapterCount = try values.decodeIfPresent(Int.self, forKey: .lockedChapterCount) ?? 0
+        skippedChapterCount = try values.decodeIfPresent(Int.self, forKey: .skippedChapterCount) ?? 0
+    }
 }
 
 struct OnlineBookResultGroup: Identifiable, Hashable, Sendable {

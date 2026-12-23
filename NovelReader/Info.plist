@@ -45,7 +45,16 @@
 	<array><dict>
 		<key>CFBundleTypeName</key><string>电子书</string>
 		<key>LSHandlerRank</key><string>Alternate</string>
-		<key>LSItemContentTypes</key><array><string>public.plain-text</string><string>org.idpf.epub-container</string></array>
+		<key>LSItemContentTypes</key><array><string>public.plain-text</string><string>org.idpf.epub-container</string><string>com.wjnocal.cbz</string><string>public.zip-archive</string></array>
+	</dict></array>
+	<key>UTImportedTypeDeclarations</key>
+	<array><dict>
+		<key>UTTypeIdentifier</key><string>com.wjnocal.cbz</string>
+		<key>UTTypeDescription</key><string>CBZ 漫画</string>
+		<key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+		<key>UTTypeTagSpecification</key><dict>
+			<key>public.filename-extension</key><array><string>cbz</string></array>
+		</dict>
 	</dict></array>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 	<key>UILaunchScreen</key>

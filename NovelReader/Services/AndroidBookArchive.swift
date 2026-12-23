@@ -35,8 +35,24 @@ enum AndroidBookArchive {
             coverPath = "payload/cover/cover.png"
             entries.append((coverPath, cover))
         }
-        let original = "payload/original/book.\(book.fileType == .epub ? "epub" : "txt")"
-        entries.append((original, book.originalData ?? BookExport.data(book, format: book.fileType == .epub ? .epub : .txt)))
+        let originalExtension: String
+        let originalData: Data
+        switch book.fileType {
+        case .epub:
+            originalExtension = "epub"
+            originalData = book.originalData ?? BookExport.data(book, format: .epub)
+        case .comic:
+            originalExtension = book.comicExtension
+            guard let data = book.originalData, !data.isEmpty else {
+                throw AndroidBookArchiveError.invalidArchive("漫画原始压缩包缺失")
+            }
+            originalData = data
+        default:
+            originalExtension = "txt"
+            originalData = book.originalData ?? BookExport.data(book, format: .txt)
+        }
+        let original = "payload/original/book.\(originalExtension)"
+        entries.append((original, originalData))
         let metadata: [String: Any] = [
             "format": 1,
             "original": original,

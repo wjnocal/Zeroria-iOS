@@ -15,6 +15,20 @@ final class FanqieProbe: XCTestCase {
         XCTAssertThrowsError(try FanqieCharts.parse(html,query:q,picks:false))
     }
 
+    @MainActor func testPublicCatalogAndFirstChapter() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1")
+        try XCTSkipIf(FanqieWebSession.shared.enabled, "公开目录测试仅在未启用网页登录时运行")
+        let service = try OnlineBookService()
+        let results = try await service.search(keyword: "凡骨", sourceIDs: ["fanqie"]) { _ in }
+        XCTAssertFalse(results.isEmpty)
+        var detail = try await service.detail(forBookURL: "7077516958534470656")
+        XCTAssertFalse(detail.chapters.isEmpty)
+        detail.chapters = Array(detail.chapters.prefix(1))
+        let preview = try await service.download(detail, progress: { _, _, _ in })
+        XCTAssertEqual(preview.chapters.count, 1)
+        XCTAssertGreaterThan(preview.chapters.first?.content.count ?? 0, 20)
+    }
+
     func testPublicPages() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1")
         for channel in PlazaChannel.allCases {

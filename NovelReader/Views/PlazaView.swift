@@ -45,7 +45,10 @@ struct PlazaView: View {
         .sheet(item:$selected, onDismiss: {
             if let pendingSearch { self.pendingSearch = nil; search(pendingSearch) }
         }) { book in
-            PlazaDetail(book:book,channel:channel) { pendingSearch = book.title; selected = nil }
+            PlazaDetail(book:book,channel:channel) { value in
+                pendingSearch = value
+                selected = nil
+            }
         }
     }
 
@@ -112,7 +115,12 @@ struct PlazaView: View {
         }) {
             NavigationStack {
                 List(fresh) { book in
-                    NavigationLink { PlazaDetail(book:book,channel:channel) { pendingSearch = book.title; showAll = false } }
+                    NavigationLink {
+                        PlazaDetail(book:book,channel:channel) { value in
+                            pendingSearch = value
+                            showAll = false
+                        }
+                    }
                     label: { PlazaRankRow(book:book) }
                 }
                 .listStyle(.plain).navigationTitle("人气新书")
@@ -250,7 +258,7 @@ private struct PlazaDetail: View {
     @Environment(\.dismiss) var dismiss
     let book: PlazaBook
     let channel: PlazaChannel
-    let search: () -> Void
+    let search: (String) -> Void
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
@@ -263,9 +271,17 @@ private struct PlazaDetail: View {
                         if !book.votes.isEmpty { Text(book.votes).font(.subheadline.bold()).foregroundStyle(Color.pine) }
                     }
                 }
-                Button(action: search) {
-                    Label("在线搜这本书",systemImage:"magnifyingglass").frame(maxWidth:.infinity,minHeight:32)
+                Button { search(book.isFanqie ? book.url(channel).absoluteString : book.title) } label: {
+                    Label(book.isFanqie ? "番茄下载" : "在线搜这本书",
+                          systemImage: book.isFanqie ? "arrow.down.circle.fill" : "magnifyingglass")
+                        .frame(maxWidth:.infinity,minHeight:32)
                 }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                if book.isFanqie {
+                    Button("在线搜这本书", systemImage: "magnifyingglass") { search(book.title) }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    Text("将读取番茄目录。登录番茄账号后可下载账号有权限的章节。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if !book.intro.isEmpty {
                     Text("作品简介").readingTitle(20)
                     Text(book.intro).font(.body).lineSpacing(7).textSelection(.enabled)
@@ -388,7 +404,7 @@ private struct BoardResults: View {
         .sheet(item:$selected,onDismiss:{
             if let pending { self.pending = nil; search(pending) }
         }) { book in
-            PlazaDetail(book:book,channel:query.channel) { pending = book.title; selected = nil }
+            PlazaDetail(book:book,channel:query.channel) { value in pending = value; selected = nil }
         }
     }
 

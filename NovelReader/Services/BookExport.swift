@@ -1,15 +1,25 @@
 import Foundation
 
 enum BookExport: String, CaseIterable, Identifiable {
-    case txt, epub, md
+    case txt, epub, comic, md
     var id: String { rawValue }
-    var label: String { self == .md ? "笔记与评论 · Markdown" : rawValue.uppercased() }
+    var label: String {
+        switch self {
+        case .md: "笔记与评论 · Markdown"
+        case .comic: "漫画原文件"
+        default: rawValue.uppercased()
+        }
+    }
 
     static func file(_ book: BookRecord, format: Self) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = book.title.components(separatedBy: CharacterSet(charactersIn: "/\\:\n")).joined(separator: "-")
-        let url = folder.appendingPathComponent(String(name.prefix(64)) + "." + format.rawValue)
+        let extensionName = format == .comic ? book.comicExtension : format.rawValue
+        let url = folder.appendingPathComponent(String(name.prefix(64)) + "." + extensionName)
+        if format == .comic, book.originalData?.isEmpty != false {
+            throw LibraryError.invalidEPUB("漫画原始压缩包缺失")
+        }
         try data(book, format: format).write(to: url, options: .atomic)
         return url
     }
@@ -30,6 +40,7 @@ enum BookExport: String, CaseIterable, Identifiable {
             }
             return Data(blocks.joined(separator: "\n\n").utf8)
         case .epub: return epubData(book)
+        case .comic: return book.originalData ?? Data()
         }
     }
 

@@ -15,6 +15,8 @@ enum BookImporter {
             record = try TXTParser.parse(data: data, fallbackTitle: title)
         case "epub":
             record = try EPUBParser.parse(data: data, fallbackTitle: title)
+        case "cbz", "zip":
+            record = try ComicParser.parse(data: data, fallbackTitle: title)
         default:
             throw LibraryError.unsupportedFile
         }

@@ -1,5 +1,26 @@
 [
   {
+    "id": "fanqie",
+    "name": "番茄小说",
+    "baseUrl": "https://fanqienovel.com/",
+    "enabled": true,
+    "defaultSelected": true,
+    "mayRequireVerification": true,
+    "comment": "默认公开章节，网页登录后可使用账号有权限阅读的章节",
+    "search": {
+      "url": "https://novel.snssdk.com/api/novel/channel/homepage/search/search/v1/",
+      "result": "ret_data",
+      "timeoutMillis": 20000
+    },
+    "crawl": {
+      "timeoutMillis": 20000,
+      "minIntervalMillis": 650,
+      "maxIntervalMillis": 1050,
+      "maxRetries": 1,
+      "concurrency": 1
+    }
+  },
+  {
     "id": "xbiqugu",
     "name": "香书小说",
     "baseUrl": "http://www.ibiqugu.net/",
