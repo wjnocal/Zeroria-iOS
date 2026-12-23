@@ -15,6 +15,8 @@ struct SettingsView: View {
     @AppStorage("guide.done") private var hidden = false
     @State private var avatar: PhotosPickerItem?
     @State private var background: PhotosPickerItem?
+    @State private var macAvatarImporter = false
+    @State private var macBackgroundImporter = false
     @State private var pendingBackup: Data?
     @State private var guide = false
     @State private var tasks = false
@@ -25,21 +27,14 @@ struct SettingsView: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        let avatarBytes = library.archive.avatar
+#if targetEnvironment(macCatalyst)
+                        Button { macAvatarImporter = true } label: { avatarContent }
+                            .buttonStyle(.plain).accessibilityLabel("更换头像")
+#else
                         PhotosPicker(selection: $avatar, matching: .images) {
-                            Group {
-                                if let data = avatarBytes, let image = UIImage(data: data) {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                } else {
-                                    Image(uiImage: UIImage(named: "River.png") ?? UIImage()).resizable().scaledToFill()
-                                        .frame(width: 145, height: 66).offset(x: -29)
-                                }
-                            }
-                            .frame(width: 66, height: 66).clipShape(Circle())
-                            .overlay(alignment: .bottomTrailing) {
-                                Image(systemName: "camera.circle.fill").font(.title3).foregroundStyle(.white, Color.pine)
-                            }
+                            avatarContent
                         }.buttonStyle(.plain).accessibilityLabel("更换头像")
+#endif
                         VStack(alignment: .leading, spacing: 5) {
                             TextField("昵称", text: $library.archive.userName)
                                 .font(.title3.bold())
@@ -58,9 +53,15 @@ struct SettingsView: View {
                         Text("浅色").tag(1)
                         Text("深色").tag(2)
                     }
+#if targetEnvironment(macCatalyst)
+                    Button { macBackgroundImporter = true } label: {
+                        Label("书架背景", systemImage: "photo.on.rectangle")
+                    }
+#else
                     PhotosPicker(selection: $background, matching: .images) {
                         Label("书架背景", systemImage: "photo.on.rectangle")
                     }
+#endif
                     if !wallpaper.isEmpty {
                         LabeledContent("不透明度") { Slider(value: $opacity, in: 0.05...0.65) }
                         Button("恢复默认背景") { wallpaper = Data(); background = nil }
@@ -102,6 +103,14 @@ struct SettingsView: View {
             .onChange(of: background) { _, selection in
                 Task { if let data = await selection?.thumbnail(maximum: 1400) { wallpaper = data } }
             }
+#if targetEnvironment(macCatalyst)
+            .fileImporter(isPresented: $macAvatarImporter, allowedContentTypes: [.image]) { result in
+                importImage(result) { library.setAvatar($0) }
+            }
+            .fileImporter(isPresented: $macBackgroundImporter, allowedContentTypes: [.image]) { result in
+                importImage(result) { wallpaper = $0 }
+            }
+#endif
             .sheet(isPresented: $tasks) { OnlineDownloadsView() }
             .sheet(isPresented: $guide) { GuideView() }
             .sheet(isPresented: $typography) { ReaderSettingsSheet(preferences: $library.archive.preferences) }
@@ -143,6 +152,38 @@ struct SettingsView: View {
             }
         }
     }
+
+    private var avatarContent: some View {
+        Group {
+            if let data = library.archive.avatar, let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(uiImage: UIImage(named: "River.png") ?? UIImage()).resizable().scaledToFill()
+                    .frame(width: 145, height: 66).offset(x: -29)
+            }
+        }
+        .frame(width: 66, height: 66).clipShape(Circle())
+        .overlay(alignment: .bottomTrailing) {
+            Image(systemName: "camera.circle.fill").font(.title3).foregroundStyle(.white, Color.pine)
+        }
+    }
+
+#if targetEnvironment(macCatalyst)
+    private func importImage(_ result: Result<URL, Error>, set: @escaping (Data) -> Void) {
+        do {
+            let url = try result.get()
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), UIImage(data: data) != nil else {
+                library.errorMessage = "无法读取图片文件"
+                return
+            }
+            set(data)
+        } catch {
+            library.errorMessage = error.localizedDescription
+        }
+    }
+#endif
 }
 
 struct LibraryBackupDocument: FileDocument {
