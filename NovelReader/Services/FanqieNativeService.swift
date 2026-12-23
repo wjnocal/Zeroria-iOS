@@ -123,9 +123,9 @@ final class FanqieNativeService: @unchecked Sendable {
               item["itemId"] as? String == reference.url.split(separator: "/").last.map(String.init),
               item["bookId"] as? String == bookID, clean(item["title"] as? String) == reference.title,
               isAvailable(item), let raw = item["content"] as? String else { throw FanqieNativeError.invalidChapter(reference.title) }
-        let body = decodeBody(raw)
-        let words = item["chapterWordNumber"] as? Int ?? 0
-        let length = body.filter { !$0.isWhitespace }.count
+        let words = item["chapterWordNumber"] as? Int ?? Int(item["chapterWordNumber"] as? String ?? "") ?? 0
+        let body = try FanqieTextDecoder.decode(raw, words: words)
+        let length = body.filter { !$0.isWhitespace }.utf16.count
         guard !body.isEmpty, words == 0 || length + max(8, words / 10) >= words,
               !body.contains("打开番茄小说APP"), !body.contains("本章未完，请点击下一页") else { throw FanqieNativeError.truncatedChapter(reference.title) }
         return reference.title + "\n\n" + body
@@ -181,32 +181,6 @@ final class FanqieNativeService: @unchecked Sendable {
             if let value = item[key], !(value is NSNull), !(value as? Bool == false), !(value as? String == "false" || value as? String == "0") { return false }
         }
         return true
-    }
-
-    private func decodeBody(_ value: String) -> String {
-        var text = value.replacingOccurrences(of: #"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<noscript[^>]*>.*?</noscript>"#, with: "", options: [.regularExpression, .caseInsensitive])
-        text = text.replacingOccurrences(of: #"<br\s*/?>|</p>|</div>|</section>|</h[1-6]>|</li>|</blockquote>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
-        text = text.replacingOccurrences(of: #"<img[^>]*>"#, with: "", options: [.regularExpression, .caseInsensitive])
-        text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        text = decodeGlyphs(text).replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&amp;", with: "&")
-        return text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
-
-    private func decodeGlyphs(_ text: String) -> String {
-        let glyphs = "D在主特家军然表场4要只v和_6别还g现儿岁__此象月3出战工相o男直失世F都平文什VO将真T那当_会立些u是十张学气大爱两命全后东性通被1它乐接而感车山公了常以何可话先pi叫轻M士w着变尔快l个说少色里安花远7难师放t报认面道S_克地度I好机U民写把万同水新没书电吃像斯5为y白几日教看但第加候作上拉住有法r事应位利你声身国问马女他Y比父xAHNsX边美对所金活回意到z从j知又因点Q三定8Rb正或夫向德听更_得告并本q过记L让打f人就者去原满体做经K走如孩cG给使物_最笑部_员等受k行一条果动光门头见往自解成处天能于名其发总母的死手入路进心来h时力多开已许d至由很界n小与Z想代么分生口再妈望次西风种带J_实情才这_E我神格长觉间年眼无不亲关结0友信下却重己老2音字m呢明之前高PB目太e9起稜她也W用方子英每理便四数期中C外样a海们任"
-        var result = ""
-        for ch in text {
-            let scalar = ch.unicodeScalars.first?.value ?? 0
-            if scalar >= 0xe000 && scalar <= 0xf8ff {
-                let index = Int(scalar - 0xe3e8)
-                if index >= 0 && index < glyphs.count {
-                    result.append(glyphs[glyphs.index(glyphs.startIndex, offsetBy: index)])
-                    continue
-                }
-            }
-            result.append(ch)
-        }
-        return result
     }
 
     private func clean(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -107,8 +107,8 @@ final class ReaderTests: XCTestCase {
 
     @MainActor func testSources() throws {
         let service = try OnlineBookService()
-        XCTAssertEqual(service.sources.count, 31)
-        XCTAssertEqual(service.sources.filter(\.isSearchable).count, 25)
+        XCTAssertEqual(service.sources.count, 32)
+        XCTAssertEqual(service.sources.filter(\.isSearchable).count, 26)
     }
 
     func testChineseTextFormats() throws {

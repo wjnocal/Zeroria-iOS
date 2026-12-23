@@ -2,6 +2,25 @@ import XCTest
 @testable import NovelReader
 
 final class FanqieProbe: XCTestCase {
+    func testWebFontMapping() throws {
+        XCTAssertEqual(try FanqieTextDecoder.decode("\u{e3e8}\u{e4a4}\u{e4a5}\u{e4a6}\u{e4a7}\u{e4a8}\u{e4f3}\u{e55b}"), "D知又内因点的任")
+        XCTAssertEqual(try FanqieTextDecoder.decode("滴\u{e82f}🌱"), "滴㳠🌱")
+        for value in ["\u{e3f6}", "\u{e55c}", "\u{e000}", "\u{fffd}", "\0", "&#xFFFD;"] {
+            XCTAssertThrowsError(try FanqieTextDecoder.decode(value))
+        }
+    }
+
+    func testPublicationMarkup() throws {
+        let html = """
+        <p>段&#xE4A6;&#\(0xe4f3);<b>文字</b><img src='https://a/novel-pic/aad03521991526745dcdb15505655a0c~x'>后</p>
+        <script>
+        隐藏文字
+        </script><p>&lt;b&gt;&amp;lt;&nbsp;<IMG SRC=/novel-pic/17545bf43c11185ce69ebb516db74816?x></p>
+        """
+        XCTAssertEqual(try FanqieTextDecoder.decode(html), "段内的文字兜后\n\n<b>&lt; 𡤫")
+        XCTAssertEqual(try FanqieTextDecoder.decode("甲<br>乙<p></p>...", words: 2), "甲\n\n乙")
+    }
+
     func testRoutes() throws {
         var q = FanqieQuery(.male)
         XCTAssertEqual(q.url.path,"/rank/1_2_1140")

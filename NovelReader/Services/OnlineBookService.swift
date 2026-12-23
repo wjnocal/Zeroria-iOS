@@ -13,12 +13,13 @@ final class OnlineBookService: @unchecked Sendable {
     private static let userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
     private let parser: HTMLDOMParser
     private let session: URLSession
-    private let fanqie = FanqieNativeService()
+    private let fanqie: FanqieNativeService
     let sources: [OnlineBookSource]
 
     @MainActor
     init(bundle: Bundle = .main, session: URLSession = .shared) throws {
         self.session = session
+        fanqie = FanqieNativeService(session: session)
         parser = HTMLDOMParser()
         let direct = bundle.url(forResource: "online_sources", withExtension: "json")
         let nested = bundle.url(forResource: "online_sources", withExtension: "json", subdirectory: "Resources")
