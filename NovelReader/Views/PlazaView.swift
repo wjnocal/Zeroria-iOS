@@ -45,7 +45,10 @@ struct PlazaView: View {
         .sheet(item:$selected, onDismiss: {
             if let pendingSearch { self.pendingSearch = nil; search(pendingSearch) }
         }) { book in
-            PlazaDetail(book:book,channel:channel) { pendingSearch = book.title; selected = nil }
+            PlazaDetail(book:book,channel:channel) {
+                pendingSearch = book.isFanqie ? book.url(channel).absoluteString : book.title
+                selected = nil
+            }
         }
     }
 
@@ -112,7 +115,12 @@ struct PlazaView: View {
         }) {
             NavigationStack {
                 List(fresh) { book in
-                    NavigationLink { PlazaDetail(book:book,channel:channel) { pendingSearch = book.title; showAll = false } }
+                    NavigationLink {
+                        PlazaDetail(book:book,channel:channel) {
+                            pendingSearch = book.isFanqie ? book.url(channel).absoluteString : book.title
+                            showAll = false
+                        }
+                    }
                     label: { PlazaRankRow(book:book) }
                 }
                 .listStyle(.plain).navigationTitle("人气新书")
@@ -264,8 +272,14 @@ private struct PlazaDetail: View {
                     }
                 }
                 Button(action: search) {
-                    Label("在线搜这本书",systemImage:"magnifyingglass").frame(maxWidth:.infinity,minHeight:32)
+                    Label(book.isFanqie ? "番茄下载" : "在线搜这本书",
+                          systemImage: book.isFanqie ? "arrow.down.circle.fill" : "magnifyingglass")
+                        .frame(maxWidth:.infinity,minHeight:32)
                 }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                if book.isFanqie {
+                    Text("将读取番茄目录。登录番茄账号后可下载账号有权限的章节。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if !book.intro.isEmpty {
                     Text("作品简介").readingTitle(20)
                     Text(book.intro).font(.body).lineSpacing(7).textSelection(.enabled)
