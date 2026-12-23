@@ -28,6 +28,9 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
         .tint(Color.pine)
+#if targetEnvironment(macCatalyst)
+        .frame(minWidth: 900, minHeight: 620)
+#endif
         .onOpenURL { url in
             guard url.isFileURL else { return }
             tab = 0

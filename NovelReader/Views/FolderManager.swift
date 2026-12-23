@@ -81,7 +81,9 @@ struct ImportHistory: View {
             .overlay { if library.books.isEmpty { ContentUnavailableView("尚未添加书籍",systemImage:"books.vertical") } }
             .navigationTitle("导入记录").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
-            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .fullScreenCover(item: $reading) {
+                ReaderView(bookID: $0.book).environmentObject(library)
+            }
         }
     }
 }

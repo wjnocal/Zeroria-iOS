@@ -100,7 +100,9 @@ struct LibraryView: View {
         .sheet(isPresented: $imports) { ImportHistory() }
         .sheet(isPresented: $showGuide) { GuideView() }
         .fullScreenCover(item: $reading) { route in
-            ReaderView(bookID: route.book).bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
+            ReaderView(bookID: route.book)
+                .bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
+                .environmentObject(library)
         }
         .alert("移除 \(deleting.count) 本书？", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), presenting: deleting) { ids in
             Button("删除", role: .destructive) {

@@ -205,7 +205,9 @@ struct AllMarksView: View {
         }
         .navigationTitle("我的摘录")
         .searchable(text: $query, prompt: "搜索书名、原文或批注")
-        .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+        .fullScreenCover(item: $reading) {
+            ReaderView(bookID: $0.book).environmentObject(library)
+        }
         .sheet(item: $export) { ShareSheet(url: $0.url) }
     }
 }

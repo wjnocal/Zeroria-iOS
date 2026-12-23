@@ -92,7 +92,9 @@ struct ReadingStatsView: View {
         .animation(reduced ? nil : .snappy, value: period)
         .onChange(of: period) { _, _ in selected = nil }
         .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.56)) { appeared = true } }
-        .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+        .fullScreenCover(item: $reading) {
+            ReaderView(bookID: $0.book).environmentObject(library)
+        }
     }
 
     private func metric(_ value: String, _ label: String) -> some View {

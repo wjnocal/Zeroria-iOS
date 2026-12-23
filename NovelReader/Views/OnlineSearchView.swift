@@ -415,7 +415,9 @@ struct OnlineDownloadsView: View {
                     }
                 }
             }
-            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .fullScreenCover(item: $reading) {
+                ReaderView(bookID: $0.book).environmentObject(library)
+            }
             .alert("移除下载任务？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { job in
                 Button("取消", role: .cancel) {}
                 Button("移除", role: .destructive) {
@@ -490,7 +492,9 @@ private struct OnlineBookDetailView: View {
                     ContentUnavailableView("无法读取", systemImage: "exclamationmark.triangle", description: Text(message ?? "未知错误"))
                 }
             }
-            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .fullScreenCover(item: $reading) {
+                ReaderView(bookID: $0.book).environmentObject(library)
+            }
             .navigationTitle("书籍详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
