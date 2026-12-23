@@ -6,12 +6,92 @@
 //
 
 import SwiftUI
+import UIKit
+
+extension ProcessInfo {
+    var readerIsTesting: Bool {
+        #if DEBUG
+        arguments.contains("-ReaderUITest") || environment["XCTestConfigurationFilePath"] != nil
+        #else
+        false
+        #endif
+    }
+}
+
+final class NovelReaderAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        OnlineDownloadManager.registerBackgroundTask()
+        return true
+    }
+
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        OnlineDownloadManager.shared.scheduleBackgroundProcessing()
+    }
+}
 
 @main
 struct NovelReaderApp: App {
+    @UIApplicationDelegateAdaptor(NovelReaderAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var updates = UpdateCenter()
+    @StateObject private var library = LibraryStore()
+    @StateObject private var downloads = OnlineDownloadManager.shared
+
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environmentObject(library)
+                .environmentObject(downloads)
+                .environmentObject(updates)
+                .task { downloads.attach(library: library) }
+                .task(id: phase) {
+                    guard phase == .active, !ProcessInfo.processInfo.readerIsTesting else { return }
+                    while !Task.isCancelled {
+                        if UserDefaults.standard.bool(forKey: "webdav.auto") { await library.sync(automatic: true) }
+                        library.queueMissingCovers(library.books)
+                        try? await Task.sleep(for: .seconds(900))
+                    }
+                }
+                .task(id: phase) {
+                    switch phase {
+                    case .active:
+                        downloads.foreground()
+                        if !ProcessInfo.processInfo.readerIsTesting { await updates.monitor(library) }
+                    case .background:
+                        downloads.background()
+                        library.flush()
+                    default: break
+                    }
+                }
+                .sheet(item: Binding(get: { updates.offers.first }, set: { if $0 == nil && !updates.offers.isEmpty { updates.offers.removeFirst() } })) { offer in
+                    UpdatePrompt(offer: offer, library: library, updates: updates)
+                }
         }
+    }
+}
+
+struct UpdatePrompt: View {
+    let offer: BookUpdate
+    let library: LibraryStore
+    let updates: UpdateCenter
+    @State private var automatic = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("《\(offer.detail.title)》更新了").readingTitle(23)
+            Text("\(offer.detail.source.name) · 新增 \(offer.detail.chapters.count) 章")
+            Text(offer.detail.chapters.last?.title ?? "").foregroundStyle(.secondary)
+            Toggle("以后自动更新本书", isOn: $automatic)
+            HStack {
+                Button("稍后再说") { updates.offers.removeAll { $0.id == offer.id } }.buttonStyle(.bordered)
+                Spacer()
+                Button("立即更新") {
+                    UserDefaults.standard.set(automatic, forKey: "auto.\(offer.id)")
+                    updates.accept(offer, library: library)
+                }.buttonStyle(.borderedProminent)
+            }
+        }.padding(24).presentationDetents([.medium])
     }
 }

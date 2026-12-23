@@ -1,0 +1,292 @@
+import Compression
+import Foundation
+
+enum EPUBParser {
+    private struct ManifestItem {
+        var id: String
+        var href: String
+        var mediaType: String
+        var properties: String
+    }
+
+    static func parse(data: Data, fallbackTitle: String) throws -> BookRecord {
+        let archive = try ZIPArchive(data: data)
+        guard let containerData = try archive.data(for: "META-INF/container.xml"),
+              let container = decodeText(containerData),
+              let opfPath = firstCapture(#"full-path\s*=\s*["']([^"']+)["']"#, in: container) else {
+            throw LibraryError.invalidEPUB("缺少 META-INF/container.xml 或 OPF 路径")
+        }
+        guard let opfData = try archive.data(for: opfPath), let opf = decodeText(opfData) else {
+            throw LibraryError.invalidEPUB("无法读取书籍清单")
+        }
+
+        let basePath = parentPath(of: opfPath)
+        let title = cleanMetadata(firstCapture(#"<(?:\w+:)?title\b[^>]*>(.*?)</(?:\w+:)?title>"#, in: opf)) ?? fallbackTitle
+        let author = cleanMetadata(firstCapture(#"<(?:\w+:)?creator\b[^>]*>(.*?)</(?:\w+:)?creator>"#, in: opf)) ?? "本地 EPUB"
+        let description = cleanMetadata(firstCapture(#"<(?:\w+:)?description\b[^>]*>(.*?)</(?:\w+:)?description>"#, in: opf)) ?? ""
+
+        let items = manifestItems(from: opf)
+        let manifest = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let spineIDs = captures(#"<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["'][^>]*>"#, in: opf)
+        var chapters: [Chapter] = []
+
+        for (index, id) in spineIDs.enumerated() {
+            guard let item = manifest[id], item.mediaType.contains("html") else { continue }
+            let itemPath = normalizedPath(basePath + item.href)
+            guard let chapterData = try archive.data(for: itemPath), let html = decodeText(chapterData) else { continue }
+            var content = htmlToText(html)
+            guard !content.isEmpty else { continue }
+            let chapterTitle = cleanMetadata(firstCapture(#"<title\b[^>]*>(.*?)</title>"#, in: html))
+                ?? firstHeading(in: html)
+                ?? "第 \(index + 1) 章"
+            if content.hasPrefix(chapterTitle + "\n") {
+                content = String(content.dropFirst(chapterTitle.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            chapters.append(Chapter(title: chapterTitle, content: content))
+        }
+
+        guard !chapters.isEmpty else {
+            throw LibraryError.invalidEPUB("没有找到可阅读的章节")
+        }
+
+        var coverData: Data?
+        if let coverItem = items.first(where: { $0.properties.contains("cover-image") })
+            ?? items.first(where: { $0.id.lowercased().contains("cover") && $0.mediaType.hasPrefix("image/") }) {
+            coverData = try archive.data(for: normalizedPath(basePath + coverItem.href))
+        }
+
+        return BookRecord(
+            title: title,
+            author: author,
+            fileType: .epub,
+            bookDescription: description,
+            coverData: coverData,
+            chapters: chapters
+        )
+    }
+
+    private static func manifestItems(from opf: String) -> [ManifestItem] {
+        guard let regex = try? NSRegularExpression(pattern: #"<item\b([^>]*)/?>"#, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(opf.startIndex..<opf.endIndex, in: opf)
+        return regex.matches(in: opf, range: range).compactMap { match in
+            guard let attributesRange = Range(match.range(at: 1), in: opf) else { return nil }
+            let attributes = String(opf[attributesRange])
+            guard let id = attribute("id", in: attributes), let href = attribute("href", in: attributes) else { return nil }
+            return ManifestItem(
+                id: id,
+                href: href.removingPercentEncoding ?? href,
+                mediaType: attribute("media-type", in: attributes) ?? "",
+                properties: attribute("properties", in: attributes) ?? ""
+            )
+        }
+    }
+
+    private static func attribute(_ name: String, in text: String) -> String? {
+        firstCapture("\\b\(NSRegularExpression.escapedPattern(for: name))\\s*=\\s*[\"']([^\"']+)[\"']", in: text)
+    }
+
+    private static func firstHeading(in html: String) -> String? {
+        cleanMetadata(firstCapture(#"<h[1-6]\b[^>]*>(.*?)</h[1-6]>"#, in: html))
+    }
+
+    private static func htmlToText(_ html: String) -> String {
+        var value = replacing(#"<head\b[\s\S]*?</head>"#, in: html, with: "")
+        value = replacing(#"<script\b[\s\S]*?</script>"#, in: value, with: "")
+        value = replacing(#"<style\b[\s\S]*?</style>"#, in: value, with: "")
+        value = replacing(#"<br\s*/?>"#, in: value, with: "\n")
+        value = replacing(#"</(?:p|div|section|article|blockquote|li|h[1-6]|tr)>"#, in: value, with: "\n\n")
+        value = replacing(#"<[^>]+>"#, in: value, with: "")
+        value = decodeHTMLEntities(value)
+        value = value.replacingOccurrences(of: "\r", with: "")
+
+        let lines = value.components(separatedBy: "\n").map {
+            $0.replacingOccurrences(of: #"[\t ]+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        var result: [String] = []
+        for line in lines {
+            if line.isEmpty {
+                if result.last?.isEmpty == false { result.append("") }
+            } else {
+                result.append(line)
+            }
+        }
+        return result.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decodeHTMLEntities(_ text: String) -> String {
+        var value = text
+        let named = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'"]
+        for (entity, replacement) in named { value = value.replacingOccurrences(of: entity, with: replacement) }
+
+        guard let regex = try? NSRegularExpression(pattern: #"&#(x?[0-9A-Fa-f]+);"#) else { return value }
+        let matches = regex.matches(in: value, range: NSRange(value.startIndex..<value.endIndex, in: value)).reversed()
+        for match in matches {
+            guard let fullRange = Range(match.range, in: value), let numberRange = Range(match.range(at: 1), in: value) else { continue }
+            let token = String(value[numberRange])
+            let number = token.lowercased().hasPrefix("x")
+                ? UInt32(token.dropFirst(), radix: 16)
+                : UInt32(token, radix: 10)
+            if let number, let scalar = UnicodeScalar(number) {
+                value.replaceSubrange(fullRange, with: String(Character(scalar)))
+            }
+        }
+        return value
+    }
+
+    private static func cleanMetadata(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let cleaned = decodeHTMLEntities(replacing(#"<[^>]+>"#, in: value, with: ""))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func decodeText(_ data: Data) -> String? {
+        String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func parentPath(of path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return "" }
+        return String(path[...slash])
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        var components: [String] = []
+        for component in path.split(separator: "/").map(String.init) {
+            switch component {
+            case ".", "": continue
+            case "..": if !components.isEmpty { components.removeLast() }
+            default: components.append(component)
+            }
+        }
+        return components.joined(separator: "/")
+    }
+
+    private static func firstCapture(_ pattern: String, in text: String) -> String? {
+        captures(pattern, in: text).first
+    }
+
+    private static func captures(_ pattern: String, in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            guard match.numberOfRanges > 1, let capture = Range(match.range(at: 1), in: text) else { return nil }
+            return String(text[capture])
+        }
+    }
+
+    private static func replacing(_ pattern: String, in text: String, with replacement: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return text }
+        return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text), withTemplate: replacement)
+    }
+}
+
+private struct ZIPArchive {
+    private struct Entry {
+        var compressionMethod: UInt16
+        var compressedSize: Int
+        var uncompressedSize: Int
+        var localHeaderOffset: Int
+    }
+
+    private let source: Data
+    private let entries: [String: Entry]
+
+    init(data: Data) throws {
+        source = data
+        guard let endOffset = Self.findSignature(0x06054B50, in: data), endOffset + 22 <= data.count else {
+            throw LibraryError.invalidEPUB("ZIP 目录损坏")
+        }
+        let entryCount = Int(Self.uint16(data, endOffset + 10))
+        var cursor = Int(Self.uint32(data, endOffset + 16))
+        var parsed: [String: Entry] = [:]
+
+        for _ in 0..<entryCount {
+            guard cursor + 46 <= data.count, Self.uint32(data, cursor) == 0x02014B50 else {
+                throw LibraryError.invalidEPUB("ZIP 中央目录不完整")
+            }
+            let nameLength = Int(Self.uint16(data, cursor + 28))
+            let extraLength = Int(Self.uint16(data, cursor + 30))
+            let commentLength = Int(Self.uint16(data, cursor + 32))
+            let recordLength = 46 + nameLength + extraLength + commentLength
+            guard cursor + recordLength <= data.count else { throw LibraryError.invalidEPUB("ZIP 条目越界") }
+            let nameData = data.subdata(in: (cursor + 46)..<(cursor + 46 + nameLength))
+            if let name = String(data: nameData, encoding: .utf8) {
+                parsed[name] = Entry(
+                    compressionMethod: Self.uint16(data, cursor + 10),
+                    compressedSize: Int(Self.uint32(data, cursor + 20)),
+                    uncompressedSize: Int(Self.uint32(data, cursor + 24)),
+                    localHeaderOffset: Int(Self.uint32(data, cursor + 42))
+                )
+            }
+            cursor += recordLength
+        }
+        entries = parsed
+    }
+
+    func data(for path: String) throws -> Data? {
+        guard let entry = entries[path] else { return nil }
+        let offset = entry.localHeaderOffset
+        guard offset + 30 <= source.count, Self.uint32(source, offset) == 0x04034B50 else {
+            throw LibraryError.invalidEPUB("ZIP 本地条目损坏")
+        }
+        let nameLength = Int(Self.uint16(source, offset + 26))
+        let extraLength = Int(Self.uint16(source, offset + 28))
+        let payloadStart = offset + 30 + nameLength + extraLength
+        let payloadEnd = payloadStart + entry.compressedSize
+        guard payloadStart >= 0, payloadEnd <= source.count else { throw LibraryError.invalidEPUB("ZIP 数据越界") }
+        guard entry.uncompressedSize <= 128 * 1024 * 1024 else { throw LibraryError.invalidEPUB("单个文件过大") }
+        let compressed = source.subdata(in: payloadStart..<payloadEnd)
+
+        switch entry.compressionMethod {
+        case 0:
+            return compressed
+        case 8:
+            guard entry.uncompressedSize > 0 else { return Data() }
+            guard !compressed.isEmpty else { throw LibraryError.invalidEPUB("压缩内容为空") }
+            var output = Data(count: entry.uncompressedSize)
+            let decodedSize = output.withUnsafeMutableBytes { destination in
+                compressed.withUnsafeBytes { input in
+                    compression_decode_buffer(
+                        destination.bindMemory(to: UInt8.self).baseAddress!,
+                        entry.uncompressedSize,
+                        input.bindMemory(to: UInt8.self).baseAddress!,
+                        entry.compressedSize,
+                        nil,
+                        COMPRESSION_ZLIB
+                    )
+                }
+            }
+            guard decodedSize == entry.uncompressedSize else { throw LibraryError.invalidEPUB("不支持的压缩数据") }
+            output.count = decodedSize
+            return output
+        default:
+            throw LibraryError.invalidEPUB("不支持 ZIP 压缩方式 \(entry.compressionMethod)")
+        }
+    }
+
+    private static func findSignature(_ signature: UInt32, in data: Data) -> Int? {
+        guard data.count >= 4 else { return nil }
+        let lowerBound = max(0, data.count - 65_557)
+        var index = data.count - 4
+        while index >= lowerBound {
+            if uint32(data, index) == signature { return index }
+            if index == 0 { break }
+            index -= 1
+        }
+        return nil
+    }
+
+    private static func uint16(_ data: Data, _ offset: Int) -> UInt16 {
+        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+    }
+
+    private static func uint32(_ data: Data, _ offset: Int) -> UInt32 {
+        UInt32(data[offset])
+            | (UInt32(data[offset + 1]) << 8)
+            | (UInt32(data[offset + 2]) << 16)
+            | (UInt32(data[offset + 3]) << 24)
+    }
+}

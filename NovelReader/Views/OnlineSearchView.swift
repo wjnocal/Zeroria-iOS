@@ -1,0 +1,554 @@
+import Combine
+import SwiftUI
+
+private struct OnlineDetailRequest: Identifiable {
+    var id = UUID()
+    var result: OnlineBookResult?
+    var directURL: String?
+}
+
+struct OnlineSearchView: View {
+    @EnvironmentObject private var downloads: OnlineDownloadManager
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var updates: UpdateCenter
+    @StateObject private var model = OnlineSearchModel()
+    @AppStorage("online.selectedSources") private var selectedSources = "default"
+    @AppStorage("online.history") private var historyData = Data()
+    @State private var keyword = ""
+    @State private var showingSources = false
+    @State private var showingDownloads = false
+    @State private var selectedGroup: OnlineBookResultGroup?
+    @State private var detailRequest: OnlineDetailRequest?
+    @FocusState private var focused: Bool
+    @Binding var searchRequest: PlazaSearch?
+    var browse: (String) -> Void
+
+    private var history: [String] { (try? JSONDecoder().decode([String].self, from: historyData)) ?? [] }
+    private var activeSourceIDs: Set<String> {
+        let searchable = model.sources.filter(\.isSearchable)
+        if selectedSources == "default" { return Set(searchable.filter { $0.defaultSelected != false }.map(\.id)) }
+        if selectedSources == "*" { return Set(searchable.map(\.id)) }
+        return Set(selectedSources.split(separator: ",").map(String.init)).intersection(Set(searchable.map(\.id)))
+    }
+    private var activeDownloadCount: Int { downloads.jobs.filter { $0.state == .queued || $0.state == .running }.count }
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("书名、作者或详情页网址", text: $keyword)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focused).submitLabel(.search).onSubmit(search)
+                if !keyword.isEmpty {
+                    Button { keyword = ""; model.reset() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                }
+                Button(action: search) {
+                    Image(systemName: "arrow.right.circle.fill").font(.system(size: 32))
+                }.disabled(keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("搜索")
+            }.padding(.leading, 17).padding(.trailing, 8).frame(height: 52).crystal(Capsule()).padding(.horizontal, 20)
+            HStack {
+                Button("书源 \(activeSourceIDs.count)", systemImage: "slider.horizontal.3") { showingSources = true }
+                Spacer()
+                if model.isSearching {
+                    Button("停止", role: .destructive) { model.cancelSearch() }
+                    Spacer()
+                }
+                Button(activeDownloadCount > 0 ? "下载中 \(activeDownloadCount)" : "下载管理", systemImage: "arrow.down.circle") { showingDownloads = true }
+            }.font(.subheadline.weight(.medium)).padding(.horizontal, 25).frame(height: 32)
+            if model.isSearching || model.hasSearched {
+                HStack {
+                    if model.isSearching { ProgressView().controlSize(.small) }
+                    Text(model.status).lineLimit(1)
+                    Spacer()
+                    Text("\(model.groupedResults.count) 本").contentTransition(.numericText())
+                }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
+            if let error = model.errorMessage {
+                ContentUnavailableView("搜索未完成", systemImage: "exclamationmark.magnifyingglass", description: Text(error))
+            } else if !model.hasSearched {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if !history.isEmpty {
+                            HStack {
+                                Text("最近搜索").readingTitle(20)
+                                Spacer()
+                                Button("清空") { historyData = Data() }.font(.caption)
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack {
+                                    ForEach(history, id: \.self) { term in
+                                        Button(term) { keyword = term; search() }
+                                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                                    }
+                                }
+                            }
+                        }
+                        Text("从书源开始").readingTitle(22)
+                        VStack(spacing: 0) {
+                            ForEach(Array(model.sources.filter { $0.isEnabled && activeSourceIDs.contains($0.id) }.prefix(4))) { source in
+                                Button { browse(source.baseURL) } label: {
+                                    HStack(spacing: 14) {
+                                        Text(String(source.name.prefix(1))).readingTitle(20).foregroundStyle(Color.pine)
+                                            .frame(width: 40, height: 44).background(Color.pine.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(source.name).font(.subheadline.bold())
+                                            Text(URL(string: source.baseURL)?.host ?? source.baseURL).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.secondary)
+                                    }.padding(.vertical, 10).contentShape(Rectangle())
+                                }.buttonStyle(PressBook())
+                            }
+                        }
+                        Text("直接粘贴详情页网址也能读取目录。请仅下载你有权使用的内容。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(22)
+                }
+            } else if model.groupedResults.isEmpty, !model.isSearching {
+                ContentUnavailableView.search(text: keyword)
+            } else {
+                List(model.groupedResults) { group in
+                    Button { selectedGroup = group } label: {
+                        OnlineResultRow(group: group)
+                        if let info = group.results.compactMap({ updates.status[$0.id] }).first {
+                            Text(info).font(.caption).foregroundStyle(Color.pine)
+                        }
+                    }.buttonStyle(.plain).listRowBackground(Color.clear)
+                }.listStyle(.plain).scrollContentBackground(.hidden)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: searchRequest?.id, initial: true) { _, _ in
+            guard let request = searchRequest else { return }
+            keyword = request.title
+            searchRequest = nil
+            search()
+        }
+        .sheet(isPresented: $showingSources) {
+            OnlineSourceSelectionView(sources: model.sources, encodedSelection: $selectedSources, browse: browse)
+        }
+        .sheet(isPresented: $showingDownloads) { OnlineDownloadsView() }
+        .sheet(item: $selectedGroup) { group in
+            OnlineBookSourcePickerView(group: group, model: model)
+        }
+        .sheet(item: $detailRequest) { request in
+            OnlineBookDetailView(service: model.service, request: request)
+        }
+        .onDisappear { model.cancelSearch() }
+    }
+
+    private func search() {
+        focused = false
+        let value = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        if value.lowercased().hasPrefix("https://") || value.lowercased().hasPrefix("http://") {
+            detailRequest = OnlineDetailRequest(directURL: value)
+            return
+        }
+        guard !activeSourceIDs.isEmpty else { showingSources = true; return }
+        historyData = (try? JSONEncoder().encode([value] + history.filter { $0 != value }.prefix(11))) ?? Data()
+        model.search(keyword: value, sourceIDs: activeSourceIDs, library: library, updates: updates)
+    }
+}
+
+@MainActor
+private final class OnlineSearchModel: ObservableObject {
+    @Published var groupedResults: [OnlineBookResultGroup] = []
+    @Published var status = ""
+    @Published var isSearching = false
+    @Published var hasSearched = false
+    @Published var errorMessage: String?
+    let service: OnlineBookService?
+    var sources: [OnlineBookSource] { service?.sources ?? [] }
+    private var task: Task<Void, Never>?
+    private var searchID = UUID()
+    private var updateTask: Task<Void, Never>?
+    private var queue = [OnlineBookResult]()
+    private var results = [OnlineBookResult]()
+    init() {
+        do { service = try OnlineBookService() }
+        catch { service = nil; errorMessage = error.localizedDescription }
+    }
+
+    func search(keyword: String, sourceIDs: Set<String>, library: LibraryStore, updates: UpdateCenter) {
+        guard let service else { return }
+        reset()
+        updates.status = [:]
+        isSearching = true
+        hasSearched = true
+        status = "正在搜索 \(sourceIDs.count) 个书源"
+        task = Task { [self] in
+            var failures = 0
+            do {
+                _ = try await service.search(keyword: keyword, sourceIDs: sourceIDs) { [self] update in
+                    guard !Task.isCancelled else { return }
+                    failures += update.failed ? 1 : 0
+                    status = "\(update.completed) / \(update.total) 个书源 · \(failures) 个未响应"
+                    results += update.matches
+                    groupedResults = OnlineBookResultGroup.grouped(results)
+                    queue += update.matches.filter { result in
+                        library.books.contains { book in
+                            book.pendingDownloadID == nil && OnlineBookResultGroup.normalizedTitle(book.title) == OnlineBookResultGroup.normalizedTitle(result.bookName)
+                        }
+                    }
+                    drain(library, updates)
+                }
+                if !Task.isCancelled && failures == sourceIDs.count { errorMessage = "所选书源均未响应，请检查网络或更换书源。" }
+            } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
+            if !Task.isCancelled { isSearching = false }
+        }
+    }
+
+    private func drain(_ library: LibraryStore, _ updates: UpdateCenter) {
+        guard updateTask == nil, !queue.isEmpty else { return }
+        updateTask = Task {
+            while !queue.isEmpty && !Task.isCancelled {
+                var result = queue.removeFirst()
+                if result.author.isEmpty, let full = try? await service?.metadata(for: result) { result = full.0 }
+                guard !Task.isCancelled else { return }
+                if let book = library.books.first(where: { ChapterMatcher.sameBook($0, result) }) {
+                    await updates.check(book, result: result, manual: true, library: library, searchID: searchID)
+                }
+            }
+            if !Task.isCancelled { updateTask = nil }
+        }
+    }
+
+    func enrich(_ result: OnlineBookResult) async {
+        guard result.author.isEmpty || result.latestChapter.isEmpty,
+              let full = try? await service?.metadata(for: result), !Task.isCancelled,
+              let index = results.firstIndex(where: { $0.id == result.id }) else { return }
+        results[index].author = full.0.author
+        results[index].latestChapter = full.0.latestChapter
+        groupedResults = OnlineBookResultGroup.grouped(results)
+    }
+
+    func cancelSearch() {
+        task?.cancel()
+        updateTask?.cancel()
+        OnlineDownloadManager.shared.cancelSearchUpdates(searchID)
+        searchID = UUID()
+        updateTask = nil
+        queue = []
+        if isSearching { status = "已停止搜索" }
+        isSearching = false
+    }
+
+    func reset() {
+        cancelSearch()
+        results = []
+        groupedResults = []
+        errorMessage = nil
+        hasSearched = false
+    }
+}
+
+private struct OnlineResultRow: View {
+    var group: OnlineBookResultGroup
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(group.title).font(.headline).foregroundStyle(.primary)
+                Spacer()
+                Text("\(group.results.count) 个书源")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.pine)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color.pine.opacity(0.1), in: Capsule())
+            }
+            Text(group.author).font(.subheadline).foregroundStyle(.secondary)
+            if !group.latestChapter.isEmpty {
+                Text(group.latestChapter).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct OnlineBookSourcePickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let group: OnlineBookResultGroup
+    @ObservedObject var model: OnlineSearchModel
+    private var service: OnlineBookService? { model.service }
+    @State private var detailRequest: OnlineDetailRequest?
+
+    var body: some View {
+        NavigationStack {
+            List(model.groupedResults.first(where: { $0.id == group.id })?.results ?? group.results) { result in
+                Button { detailRequest = OnlineDetailRequest(result: result) } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(result.sourceName).font(.headline).foregroundStyle(.primary)
+                            if let source = service?.sources.first(where: { $0.id == result.sourceID }), source.requiresProxy {
+                                Text("需代理").font(.caption2).foregroundStyle(Color.pine)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        Text(result.displayAuthor).font(.subheadline).foregroundStyle(.secondary)
+                        HStack {
+                            Text(result.displayLatestChapter).lineLimit(1)
+                            Spacer()
+                            if !result.status.isEmpty { Text(result.status) }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain).task(id: result.id) { await model.enrich(result) }
+            }
+            .navigationTitle("选择《\(group.title)》书源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .sheet(item: $detailRequest) { request in
+                OnlineBookDetailView(service: service, request: request)
+            }
+        }
+    }
+}
+
+private struct OnlineSourceSelectionView: View {
+    @Environment(\.dismiss) private var dismiss
+    var sources: [OnlineBookSource]
+    @Binding var encodedSelection: String
+
+    let browse: (String) -> Void
+    private var searchable: [OnlineBookSource] { sources.filter(\.isSearchable) }
+    private var selection: Set<String> {
+        if encodedSelection == "default" { return Set(searchable.filter { $0.defaultSelected != false }.map(\.id)) }
+        return encodedSelection == "*" ? Set(searchable.map(\.id)) : Set(encodedSelection.split(separator: ",").map(String.init))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(sources.filter(\.isEnabled)) { source in
+                HStack {
+                Button { toggle(source.id) } label: {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(source.name).foregroundStyle(.primary)
+                                if !source.isSearchable { Text("仅直链").font(.caption2).foregroundStyle(.secondary) }
+                                if source.mayRequireVerification == true { Text("可能需验证").font(.caption2).foregroundStyle(Color.seal) }
+                                if source.requiresProxy { Text("需代理").font(.caption2).foregroundStyle(Color.pine) }
+                            }
+                            if !source.comment.orEmpty.isEmpty {
+                                Text(source.comment.orEmpty).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: selection.contains(source.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selection.contains(source.id) ? .orange : .secondary)
+                    }
+                }.buttonStyle(.borderless).disabled(!source.isSearchable)
+                Button("官网") { dismiss(); browse(source.baseURL) }.buttonStyle(.borderless).font(.caption)
+                }
+            }
+            .navigationTitle("选择搜索书源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(selection.count == searchable.count ? "全部取消" : "全部选择") {
+                        encodedSelection = selection.count == searchable.count ? "" : "*"
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+
+    private func toggle(_ id: String) {
+        var updated = selection
+        if updated.contains(id) { updated.remove(id) } else { updated.insert(id) }
+        encodedSelection = updated.count == searchable.count ? "*" : updated.sorted().joined(separator: ",")
+    }
+}
+
+struct OnlineDownloadsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var downloads: OnlineDownloadManager
+
+    @EnvironmentObject private var library: LibraryStore
+    @State private var reading: ReaderRoute?
+    @State private var removing: OnlineDownloadJob?
+    var body: some View {
+        NavigationStack {
+            Group {
+                if downloads.jobs.isEmpty {
+                    ContentUnavailableView("没有下载任务", systemImage: "arrow.down.circle")
+                } else {
+                    List(downloads.jobs) { job in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(job.detail.title).font(.headline)
+                                    Text(job.detail.source.name).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(job.state.label)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(job.state == .failed ? .red : job.state == .completed ? .green : .orange)
+                            }
+                            ProgressView(value: job.progress)
+                            Text("\(job.completedCount)/\(job.totalCount)\(job.currentChapter.isEmpty ? "" : " · \(job.currentChapter)")")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if let error = job.errorMessage { Text(error).font(.caption).foregroundStyle(.red) }
+                            HStack {
+                                if library.book(id: job.appendingTo ?? job.id) != nil {
+                                    Button("立即阅读") { reading = ReaderRoute(id: "download", book: job.appendingTo ?? job.id) }.buttonStyle(.bordered)
+                                }
+                                if job.state == .failed || job.state == .paused {
+                                    Button("重试") { downloads.retry(job.id) }.buttonStyle(.bordered)
+                                }
+                                Spacer()
+                                Button(job.state == .completed ? "清除记录" : (job.state == .paused || job.state == .failed) ? "移除" : "暂停", role: .destructive) {
+                                    switch job.state {
+                                    case .completed: downloads.cancel(job.id)
+                                    case .paused, .failed: removing = job
+                                    default: downloads.pause(job.id)
+                                    }
+                                }.buttonStyle(.bordered)
+                            }
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+            }
+            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .alert("移除下载任务？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { job in
+                Button("取消", role: .cancel) {}
+                Button("移除", role: .destructive) {
+                    if library.book(id: job.id)?.pendingDownloadID == job.id { library.deleteBook(id: job.id) }
+                    downloads.cancel(job.id)
+                }
+            } message: { job in
+                Text(job.appendingTo == nil ? "将删除这次下载的章节和断点。若想稍后继续，请保持暂停。" : "只移除本次更新任务，保留已经追加的章节。")
+            }
+            .navigationTitle("下载任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
+private struct OnlineBookDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var downloads: OnlineDownloadManager
+    let service: OnlineBookService?
+    let request: OnlineDetailRequest
+    @State private var detail: OnlineBookDetail?
+    @State private var isLoading = true
+    @State private var jobID: UUID?
+    @State private var reading: ReaderRoute?
+    @AppStorage("download.format") private var format = BookFileType.txt
+    @State private var message: String?
+
+    private var job: OnlineDownloadJob? {
+        guard let jobID else { return nil }
+        return downloads.jobs.first { $0.id == jobID }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    ProgressView("正在读取书籍详情与目录…")
+                } else if let detail {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text(detail.title).font(.title2.bold())
+                                Text("\(detail.author) · \(detail.source.name)").foregroundStyle(.secondary)
+                                if detail.source.requiresProxy {
+                                    Label("此书源需要可用的全局代理", systemImage: "network.badge.shield.half.filled")
+                                        .font(.footnote).foregroundStyle(Color.pine)
+                                }
+                            }
+                            if !detail.introduction.isEmpty {
+                                Text(detail.introduction).font(.body).foregroundStyle(.secondary)
+                            }
+                            Label("共 \(detail.chapters.count) 章 · 最多 \(detail.source.crawl?.parallelism ?? 3) 章并行", systemImage: "list.bullet.rectangle")
+                                .font(.headline)
+                            VStack(alignment: .leading, spacing: 9) {
+                                ForEach(Array(detail.chapters.prefix(6).enumerated()), id: \.element.id) { index, chapter in
+                                    Text("\(index + 1). \(chapter.title)").lineLimit(1)
+                                }
+                                if detail.chapters.count > 6 { Text("…以及其余 \(detail.chapters.count - 6) 章").foregroundStyle(.secondary) }
+                            }
+                            .font(.subheadline)
+                            downloadControls(detail)
+                            if let message {
+                                Text(message).font(.footnote)
+                                    .foregroundStyle(message.hasPrefix("已") ? .green : .red)
+                            }
+                        }
+                        .padding()
+                    }
+                } else {
+                    ContentUnavailableView("无法读取", systemImage: "exclamationmark.triangle", description: Text(message ?? "未知错误"))
+                }
+            }
+            .fullScreenCover(item: $reading) { ReaderView(bookID: $0.book) }
+            .navigationTitle("书籍详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .task(id: request.id) { await loadDetail() }
+        }
+    }
+
+    @ViewBuilder
+    private func downloadControls(_ detail: OnlineBookDetail) -> some View {
+        if let current = library.books.first(where: { $0.title.localizedCaseInsensitiveCompare(detail.title) == .orderedSame }) {
+            Button("立即阅读", systemImage: "book.fill") { reading = ReaderRoute(id: "download", book: current.id) }.buttonStyle(.borderedProminent)
+        }
+        if let job, job.state == .queued || job.state == .running {
+            ProgressView(value: job.progress)
+            Text("后台下载 \(job.completedCount)/\(job.totalCount)：\(job.currentChapter)")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Button("暂停并保留进度") { downloads.pause(job.id); message = nil }
+                .buttonStyle(.bordered)
+        } else if let job, job.state == .failed || job.state == .paused {
+            Text(job.errorMessage ?? job.state.label).font(.caption).foregroundStyle(.red)
+            Button("从断点重试", systemImage: "arrow.clockwise") { downloads.retry(job.id) }
+                .buttonStyle(.borderedProminent)
+        } else if library.books.contains(where: { $0.title.localizedCaseInsensitiveCompare(detail.title) == .orderedSame }) {
+            Label("已加入书架", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        } else {
+            Picker("下载格式", selection: $format) {
+                Text("TXT").tag(BookFileType.txt)
+                Text("EPUB").tag(BookFileType.epub)
+            }.pickerStyle(.segmented)
+            Button("后台下载全书", systemImage: "arrow.down.circle.fill", action: download)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            Text("关闭页面或切到后台不会取消，已完成章节会作为断点保存。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadDetail() async {
+        guard let service else {
+            message = OnlineBookError.missingSourceFile.localizedDescription
+            isLoading = false
+            return
+        }
+        do {
+            if let result = request.result { detail = try await service.detail(for: result) }
+            else if let url = request.directURL { detail = try await service.detail(forBookURL: url) }
+            if let detail {
+                jobID = downloads.jobs.first(where: {
+                    $0.detail.id == detail.id && $0.state != .completed
+                })?.id
+            }
+        } catch { message = error.localizedDescription }
+        isLoading = false
+    }
+
+    private func download() {
+        guard let detail else { return }
+        jobID = downloads.enqueue(detail, format: format)
+        message = "已加入后台下载；可以安全关闭此页面"
+    }
+}

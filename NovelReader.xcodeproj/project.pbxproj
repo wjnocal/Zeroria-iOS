@@ -7,12 +7,29 @@
 	objects = {
 
 /* Begin PBXFileReference section */
+		ACD300000000000000000010 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = ReaderUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		ACD300000000000000000000 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = ReaderTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E637247E302991F0003F5477 /* NovelReader.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NovelReader.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		E637248C302991F0003F5477 /* Exceptions for "NovelReader" folder in "NovelReader" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = E637247D302991F0003F5477 /* NovelReader */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		ACD300000000000000000011 = {isa = PBXFileSystemSynchronizedRootGroup; path = ReaderUITests; sourceTree = "<group>"; };
+		ACD300000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = ReaderTests; sourceTree = "<group>"; };
 		E6372480302991F0003F5477 /* NovelReader */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				E637248C302991F0003F5477 /* Exceptions for "NovelReader" folder in "NovelReader" target */,
+			);
 			path = NovelReader;
 			sourceTree = "<group>";
 		};
@@ -32,6 +49,8 @@
 		E6372475302991F0003F5477 = {
 			isa = PBXGroup;
 			children = (
+				ACD300000000000000000011,
+				ACD300000000000000000001,
 				E6372480302991F0003F5477 /* NovelReader */,
 				E637247F302991F0003F5477 /* Products */,
 			);
@@ -40,6 +59,8 @@
 		E637247F302991F0003F5477 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				ACD300000000000000000000,
+				ACD300000000000000000010,
 				E637247E302991F0003F5477 /* NovelReader.app */,
 			);
 			name = Products;
@@ -48,6 +69,30 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		ACD300000000000000000013 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = ACD300000000000000000014;
+			buildPhases = (ACD300000000000000000012,);
+			buildRules = ();
+			dependencies = (ACD300000000000000000017,);
+			fileSystemSynchronizedGroups = (ACD300000000000000000011,);
+			name = ReaderUITests;
+			productName = ReaderUITests;
+			productReference = ACD300000000000000000010;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		ACD300000000000000000003 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = ACD300000000000000000004;
+			buildPhases = (ACD300000000000000000002,);
+			buildRules = ();
+			dependencies = (ACD300000000000000000007,);
+			fileSystemSynchronizedGroups = (ACD300000000000000000001,);
+			name = ReaderTests;
+			productName = ReaderTests;
+			productReference = ACD300000000000000000000;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		E637247D302991F0003F5477 /* NovelReader */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = E6372489302991F0003F5477 /* Build configuration list for PBXNativeTarget "NovelReader" */;
@@ -71,6 +116,8 @@
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
+		ACD300000000000000000017 = {isa = PBXTargetDependency; target = E637247D302991F0003F5477; };
+		ACD300000000000000000007 = {isa = PBXTargetDependency; target = E637247D302991F0003F5477; };
 
 /* Begin PBXProject section */
 		E6372476302991F0003F5477 /* Project object */ = {
@@ -80,16 +127,19 @@
 				LastSwiftUpdateCheck = 2660;
 				LastUpgradeCheck = 2660;
 				TargetAttributes = {
+					ACD300000000000000000013 = { TestTargetID = E637247D302991F0003F5477; };
+					ACD300000000000000000003 = { TestTargetID = E637247D302991F0003F5477; };
 					E637247D302991F0003F5477 = {
 						CreatedOnToolsVersion = 26.6;
 					};
 				};
 			};
 			buildConfigurationList = E6372479302991F0003F5477 /* Build configuration list for PBXProject "NovelReader" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = E6372475302991F0003F5477;
@@ -99,6 +149,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				ACD300000000000000000013,
+				ACD300000000000000000003,
 				E637247D302991F0003F5477 /* NovelReader */,
 			);
 		};
@@ -115,6 +167,8 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		ACD300000000000000000012 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		ACD300000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		E637247A302991F0003F5477 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -125,6 +179,64 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
+		ACD300000000000000000016 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.ReaderUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = NovelReader;
+			};
+			name = Release;
+		};
+		ACD300000000000000000015 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.ReaderUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = NovelReader;
+			};
+			name = Debug;
+		};
+		ACD300000000000000000006 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.ReaderTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NovelReader.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/NovelReader";
+			};
+			name = Release;
+		};
+		ACD300000000000000000005 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.ReaderTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NovelReader.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/NovelReader";
+			};
+			name = Debug;
+		};
 		E6372487302991F0003F5477 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -244,12 +356,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				"CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_APP_SANDBOX = YES;
+				DEVELOPMENT_TEAM = RHDCQ4Z3UW;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NovelReader/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Zeroria;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -260,24 +375,20 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
-				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MACOSX_DEPLOYMENT_TARGET = 26.5;
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.NovelReader;
+				MARKETING_VERSION = 3.406;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.novelreader;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				REGISTER_APP_GROUPS = YES;
-				SDKROOT = auto;
+				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
-				XROS_DEPLOYMENT_TARGET = 26.5;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -286,12 +397,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				"CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_APP_SANDBOX = YES;
+				DEVELOPMENT_TEAM = RHDCQ4Z3UW;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NovelReader/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Zeroria;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -302,30 +416,28 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
-				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MACOSX_DEPLOYMENT_TARGET = 26.5;
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.NovelReader;
+				MARKETING_VERSION = 3.406;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wjnocal.novelreader;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				REGISTER_APP_GROUPS = YES;
-				SDKROOT = auto;
+				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx xros xrsimulator";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2,7";
-				XROS_DEPLOYMENT_TARGET = 26.5;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		ACD300000000000000000014 = {isa = XCConfigurationList; buildConfigurations = (ACD300000000000000000015, ACD300000000000000000016,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		ACD300000000000000000004 = {isa = XCConfigurationList; buildConfigurations = (ACD300000000000000000005, ACD300000000000000000006,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		E6372479302991F0003F5477 /* Build configuration list for PBXProject "NovelReader" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
