@@ -17,6 +17,8 @@ struct SettingsView: View {
     @State private var background: PhotosPickerItem?
     @State private var macAvatarImporter = false
     @State private var macBackgroundImporter = false
+    @State private var fanqieLogin = false
+    @State private var fanqieWebEnabled = FanqieWebSession.shared.enabled
     @State private var pendingBackup: Data?
     @State private var guide = false
     @State private var tasks = false
@@ -88,6 +90,22 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("账号") {
+                    Button {
+                        fanqieLogin = true
+                    } label: {
+                        Label(fanqieWebEnabled ? "管理番茄账号" : "登录番茄 SVIP", systemImage: "person.crop.circle.badge.checkmark")
+                    }
+                    Text(fanqieWebEnabled ? "已启用番茄网页登录，目录和章节下载会使用网页授权。" : "登录番茄官网后，可下载账号有权限阅读的章节。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if fanqieWebEnabled {
+                        Button("切回公开章节", role: .destructive) {
+                            FanqieWebSession.shared.setEnabled(false)
+                            fanqieWebEnabled = false
+                        }
+                    }
+                }
+
                 Section("关于") {
                     Button("阅读指南", systemImage: "questionmark.circle") { guide = true }
                     Toggle("显示书架入门清单", isOn: Binding(get: { !hidden }, set: { hidden = !$0 }))
@@ -112,6 +130,10 @@ struct SettingsView: View {
             }
 #endif
             .sheet(isPresented: $tasks) { OnlineDownloadsView() }
+            .sheet(isPresented: $fanqieLogin) {
+                FanqieLoginView()
+                    .onDisappear { fanqieWebEnabled = FanqieWebSession.shared.enabled }
+            }
             .sheet(isPresented: $guide) { GuideView() }
             .sheet(isPresented: $typography) { ReaderSettingsSheet(preferences: $library.archive.preferences) }
             .alert("用备份替换本机书架？", isPresented: Binding(get: { pendingBackup != nil }, set: { _ in pendingBackup = nil }), presenting: pendingBackup) { data in

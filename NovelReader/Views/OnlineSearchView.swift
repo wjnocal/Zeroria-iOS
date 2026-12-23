@@ -456,6 +456,8 @@ private struct OnlineBookDetailView: View {
     @State private var reading: ReaderRoute?
     @AppStorage("download.format") private var format = BookFileType.txt
     @State private var message: String?
+    @State private var fanqieLogin = false
+    @State private var detailRevision = 0
 
     private func openReader(_ route: ReaderRoute) {
         reading = route
@@ -491,6 +493,19 @@ private struct OnlineBookDetailView: View {
                             }
                             Label("共 \(detail.chapters.count) 章 · 最多 \(detail.source.crawl?.parallelism ?? 3) 章并行", systemImage: "list.bullet.rectangle")
                                 .font(.headline)
+                            if detail.source.id == "fanqie" {
+                                if FanqieWebSession.shared.enabled {
+                                    Label("已启用番茄 SVIP 网页登录", systemImage: "checkmark.shield.fill")
+                                        .font(.footnote).foregroundStyle(.green)
+                                } else {
+                                    Button("登录番茄 SVIP 以读取授权章节", systemImage: "person.crop.circle.badge.checkmark") {
+                                        fanqieLogin = true
+                                    }
+                                    .buttonStyle(.bordered)
+                                    Text("未登录时只显示公开章节。登录后请重新读取目录。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             VStack(alignment: .leading, spacing: 9) {
                                 ForEach(Array(detail.chapters.prefix(6).enumerated()), id: \.element.id) { index, chapter in
                                     Text("\(index + 1). \(chapter.title)").lineLimit(1)
@@ -518,7 +533,13 @@ private struct OnlineBookDetailView: View {
             .navigationTitle("书籍详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .task(id: request.id) { await loadDetail() }
+            .task(id: "\(request.id)-\(detailRevision)") { await loadDetail() }
+            .sheet(isPresented: $fanqieLogin) {
+                FanqieLoginView()
+                    .onDisappear {
+                        if FanqieWebSession.shared.enabled { detailRevision += 1 }
+                    }
+            }
         }
     }
 

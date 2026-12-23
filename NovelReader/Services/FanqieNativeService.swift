@@ -155,14 +155,24 @@ final class FanqieNativeService: @unchecked Sendable {
         if !query.isEmpty { components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) } }
         guard let url = components.url else { throw FanqieNativeError.invalidPage }
         await gate.wait()
+        let authenticated = FanqieWebSession.shared.enabled && Self.isAuthenticatedEndpoint(url)
+        let cookie = authenticated ? await FanqieWebSession.shared.cookieHeader(for: url) : nil
+        if authenticated && cookie == nil { throw FanqieNativeError.sessionUnavailable }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
+        request.httpShouldHandleCookies = false
         request.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
         request.setValue(Self.site, forHTTPHeaderField: "Referer")
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        if let cookie { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw FanqieNativeError.unavailable }
         return data
+    }
+
+    private static func isAuthenticatedEndpoint(_ url: URL) -> Bool {
+        guard url.host?.lowercased().hasSuffix("fanqienovel.com") == true else { return false }
+        return url.path.hasPrefix("/reader/") || url.path == "/api/reader/directory/detail"
     }
 
     private func isAvailable(_ item: [String: Any]) -> Bool {
@@ -212,10 +222,11 @@ private actor FanqieRequestGate {
 }
 
 private enum FanqieNativeError: LocalizedError {
-    case unavailable, invalidPage, invalidWork, invalidDirectory, noReadableChapters, invalidChapter(String), truncatedChapter(String)
+    case unavailable, sessionUnavailable, invalidPage, invalidWork, invalidDirectory, noReadableChapters, invalidChapter(String), truncatedChapter(String)
     var errorDescription: String? {
         switch self {
         case .unavailable: "番茄接口暂不可用，请稍后重试"
+        case .sessionUnavailable: "番茄网页登录状态已失效，请重新登录后再试"
         case .invalidPage: "番茄网页没有返回有效作品数据"
         case .invalidWork: "番茄作品信息无效，请刷新重试"
         case .invalidDirectory: "番茄目录重复、乱序或缺章，请刷新重试"
