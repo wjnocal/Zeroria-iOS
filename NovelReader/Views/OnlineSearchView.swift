@@ -404,6 +404,22 @@ struct OnlineDownloadsView: View {
                             ProgressView(value: job.progress)
                             Text("\(job.completedCount)/\(job.totalCount)\(job.currentChapter.isEmpty ? "" : " · \(job.currentChapter)")")
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if let repair = downloads.repairs[job.id] {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Text(repair).font(.caption)
+                                    if job.state != .running {
+                                        Button("取消修复") { downloads.stopRepair(job.id) }.buttonStyle(.bordered)
+                                    }
+                                }
+                            } else if job.needsTextRepair, job.state != .running, job.state != .queued,
+                                      library.book(id: job.appendingTo ?? job.id) != nil {
+                                HStack {
+                                    Button("修复正文") { downloads.repairText(job.id) }.buttonStyle(.borderedProminent)
+                                    Text("旧版番茄文字可能有误。重新获取已下载章节，保留进度和笔记。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             if let error = job.errorMessage { Text(error).font(.caption).foregroundStyle(.red) }
                             HStack {
                                 if library.book(id: job.appendingTo ?? job.id) != nil {
@@ -421,6 +437,7 @@ struct OnlineDownloadsView: View {
                                     }
                                 }.buttonStyle(.bordered)
                             }
+                            .disabled(downloads.repairs[job.id] != nil && job.state != .running)
                         }
                         .padding(.vertical, 5)
                     }

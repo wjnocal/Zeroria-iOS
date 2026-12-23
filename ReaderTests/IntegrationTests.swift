@@ -270,6 +270,89 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(restored.lockedChapterCount + restored.skippedChapterCount, 0)
     }
 
+    @MainActor func testRepairCompletedAndPausedFanqieBooks() async throws {
+        let session = Fixture.session()
+        let enabled = FanqieWebSession.shared.enabled
+        FanqieWebSession.shared.setEnabled(false)
+        defer {
+            FanqieWebSession.shared.setEnabled(enabled)
+            session.invalidateAndCancel()
+            Fixture.respond = nil
+        }
+        let service = try OnlineBookService(session: session)
+        let source = try XCTUnwrap(service.sources.first { $0.id == "fanqie" })
+        let result = try XCTUnwrap(FanqieNativeService.result(from: "1234567890123"))
+        let references = ["甲", "乙"].enumerated().map { index, title in
+            OnlineChapterReference(title: title, url: "https://fanqienovel.com/reader/1234567890\(index)")
+        }
+        let detail = OnlineBookDetail(result: result, source: source, title: "测试", author: "甲",
+                                      category: "", introduction: "", chapters: references)
+        for state in [OnlineDownloadState.completed, .paused] {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let library = LibraryStore(directoryOverride: dir)
+            let count = state == .completed ? 2 : 1
+            let old = references.prefix(count).map { Chapter(title: $0.title, content: "错字") }
+            var book = BookRecord(title: "测试", author: "甲", fileType: .epub, chapters: old, origin: result)
+            book.pendingDownloadID = state == .paused ? book.id : nil
+            book.currentChapterIndex = count - 1
+            book.notes = [ReadingNote(chapterIndex: 0, chapterTitle: "甲", selectedText: "字", text: "批注")]
+            book.syncContentHash = "old"
+            library.archive.books = [book]
+            let job = OnlineDownloadJob(id: book.id, detail: detail, state: state,
+                                        completedIndices: Set(0..<count), currentChapter: "", createdAt: Date(),
+                                        deliveredToLibrary: state == .completed, format: .epub)
+            let queue = dir.appendingPathComponent("queue")
+            let root = queue.appendingPathComponent(job.id.uuidString)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("chapters"), withIntermediateDirectories: true)
+            try Data("错字".utf8).write(to: root.appendingPathComponent("chapters/0.txt"))
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(job).write(to: root.appendingPathComponent("job.json"))
+            let manager = OnlineDownloadManager(directory: queue, service: service)
+            manager.attach(library: library)
+            var failSecond = true
+            Fixture.respond = { request in
+                let id = request.url!.lastPathComponent
+                let title = id.hasSuffix("0") ? "甲" : "乙"
+                let body = failSecond && title == "乙" ? "\u{e000}" : "\u{e4a6}\u{e4f3}"
+                let page = """
+                window.__INITIAL_STATE__={"reader":{"chapterData":{"itemId":"\(id)","bookId":"1234567890123","title":"\(title)","isChapterLock":false,"needPay":0,"content":"<p>\(body)</p>"}}}
+                """
+                return (200, Data(page.utf8), 0)
+            }
+            func repair() async throws {
+                manager.repairText(job.id)
+                for _ in 0..<300 where manager.repairs[job.id] != nil { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            if state == .completed {
+                try await repair()
+                XCTAssertEqual(library.books.first?.chapters, old)
+                XCTAssertNotNil(manager.jobs.first?.errorMessage)
+            }
+            failSecond = false
+            try await repair()
+            let fixed = try XCTUnwrap(library.books.first)
+            XCTAssertEqual(fixed.chapters.map(\.id), old.map(\.id))
+            XCTAssertEqual(fixed.chapters.first?.content, "甲\n\n内的")
+            XCTAssertEqual(fixed.currentChapterIndex, count - 1)
+            XCTAssertEqual(fixed.notes, book.notes)
+            XCTAssertNil(fixed.syncContentHash)
+            XCTAssertEqual(manager.jobs.first?.state, state)
+            let reloaded = OnlineDownloadManager(directory: queue, service: service)
+            XCTAssertEqual(reloaded.jobs.first?.needsTextRepair, false)
+            XCTAssertEqual(reloaded.jobs.first?.completedCount, count)
+            if state == .paused {
+                reloaded.attach(library: library)
+                reloaded.retry(job.id)
+                reloaded.foreground()
+                for _ in 0..<300 where reloaded.jobs.first?.state != .completed { try await Task.sleep(for: .milliseconds(20)) }
+                XCTAssertEqual(library.books.first?.chapters.map(\.content), ["甲\n\n内的", "乙\n\n内的"])
+                XCTAssertNil(library.books.first?.pendingDownloadID)
+            }
+        }
+    }
+
     @MainActor func testSearchProgressAndResume() async throws {
         var requests = [String:Int]()
         Fixture.respond = { request in

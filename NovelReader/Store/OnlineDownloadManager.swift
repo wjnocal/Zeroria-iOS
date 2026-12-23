@@ -37,6 +37,10 @@ struct OnlineDownloadJob: Identifiable, Codable, Sendable {
     var baseCount: Int?
     var baseLastID: UUID?
     var searchID: UUID?
+    var fanqieDecoderVersion: Int?
+    var needsTextRepair: Bool {
+        detail.source.id == "fanqie" && (fanqieDecoderVersion ?? 1) < FanqieTextDecoder.version
+    }
     var completedCount: Int { completedIndices.count }
     var totalCount: Int { detail.chapters.count }
     var progress: Double { totalCount == 0 ? 0 : Double(completedCount) / Double(totalCount) }
@@ -48,6 +52,8 @@ final class OnlineDownloadManager: ObservableObject {
     static let backgroundTaskIdentifier = "com.wjnocal.novelreader.online-download"
 
     @Published private(set) var jobs: [OnlineDownloadJob] = []
+
+    @Published private(set) var repairs: [UUID: String] = [:]
 
     private let rootDirectory: URL
     private let encoder: JSONEncoder
@@ -191,7 +197,8 @@ final class OnlineDownloadManager: ObservableObject {
             id: UUID(), detail: detail, state: .queued, completedIndices: [],
             currentChapter: "", errorMessage: nil, createdAt: Date(),
             completedBook: nil, deliveredToLibrary: false, format: format,
-            appendingTo: updating?.id, baseCount: updating?.chapters.count, baseLastID: updating?.chapters.last?.id, searchID: searchID
+            appendingTo: updating?.id, baseCount: updating?.chapters.count, baseLastID: updating?.chapters.last?.id, searchID: searchID,
+            fanqieDecoderVersion: detail.source.id == "fanqie" ? FanqieTextDecoder.version : nil
         )
         jobs.insert(job, at: 0)
         persist(job)
@@ -205,6 +212,7 @@ final class OnlineDownloadManager: ObservableObject {
     }
 
     func retry(_ id: UUID) {
+        guard repairs[id] == nil else { return }
         guard let job = jobs.first(where: { $0.id == id && ($0.state == .paused || $0.state == .failed) }) else { return }
         updateJob(id) {
             $0.state = .queued
@@ -236,7 +244,7 @@ final class OnlineDownloadManager: ObservableObject {
     func resumePendingJobs() {
         guard canRun, library != nil else { return }
         for job in jobs.reversed() where job.state == .queued && activeTasks.count < 3 {
-            guard !jobs.contains(where: { $0.state == .running && $0.detail.source.id == job.detail.source.id }) else { continue }
+            guard !jobs.contains(where: { ($0.state == .running || repairs[$0.id] != nil) && $0.detail.source.id == job.detail.source.id }) else { continue }
             start(job.id)
         }
         finishProcessingTaskIfPossible()
@@ -263,6 +271,82 @@ final class OnlineDownloadManager: ObservableObject {
         activeTasks[id] = Task { [weak self] in await self?.run(id) }
     }
 
+    // A rendered string cannot be decoded a second time. Fetch the original references and
+    // replace only the verified prefix, keeping chapter IDs, annotations and reading progress.
+    func repairText(_ id: UUID) {
+        guard let job = jobs.first(where: { $0.id == id }), job.needsTextRepair,
+              job.state == .completed || job.state == .paused || job.state == .failed,
+              activeTasks[id] == nil, let service else { return }
+        guard repairs.isEmpty, !jobs.contains(where: { $0.state == .running && $0.detail.source.id == "fanqie" }) else {
+            updateJob(id) { $0.errorMessage = "请等当前番茄任务完成或暂停后再修复" }
+            return
+        }
+        repairs[id] = "正在检查目录…"
+        activeTasks[id] = Task {
+            defer {
+                repairs[id] = nil
+                activeTasks[id] = nil
+                resumePendingJobs()
+            }
+            do { try await repairPrefix(job, service: service) }
+            catch {
+                if !Task.isCancelled { updateJob(id) { $0.errorMessage = error.localizedDescription } }
+            }
+        }
+    }
+
+    func stopRepair(_ id: UUID) {
+        if repairs[id] != nil { activeTasks[id]?.cancel() }
+    }
+
+    private func repairPrefix(_ job: OnlineDownloadJob, service: OnlineBookService) async throws {
+        guard let library else { throw LibraryError.invalidBackup }
+        let id = job.id
+        let bookID = job.appendingTo ?? id
+        let base = job.baseCount ?? 0
+        let saved = library.book(id: bookID)
+        guard base >= 0, base <= (saved?.chapters.count ?? 0),
+              job.state != .completed || saved != nil else { throw LibraryError.invalidBackup }
+        let count = min(job.totalCount, (saved?.chapters.count ?? 0) - base)
+        let slice = base..<(base + count)
+        if let saved, count > 0 {
+            let original = job.appendingTo == nil
+                ? saved.origin?.url == job.detail.result.url
+                : base > 0 && saved.chapters[base - 1].id == job.baseLastID
+            guard original, saved.chapters[slice].map(\.title) == job.detail.chapters.prefix(count).map(\.title) else {
+                throw OnlineBookError.unsupportedPage("书架目录已改变，已保留原正文")
+            }
+            var preview = job.detail
+            preview.chapters = Array(preview.chapters.prefix(count))
+            let corrected = try await service.download(preview, progress: { [weak self] done, total, _ in
+                self?.repairs[id] = "正在修复正文 \(done)/\(total)"
+            })
+            try Task.checkCancellation()
+            guard jobs.contains(where: { $0.id == id }), let current = library.book(id: bookID),
+                  current.chapters.count >= slice.upperBound, current.chapters[slice] == saved.chapters[slice],
+                  corrected.chapters.count == count else {
+                throw OnlineBookError.unsupportedPage("书籍已变更，已保留原正文")
+            }
+            if job.state != .completed {
+                try FileManager.default.createDirectory(at: chaptersDirectory(id), withIntermediateDirectories: true)
+                for (i, chapter) in corrected.chapters.enumerated() {
+                    try Data(chapter.content.utf8).write(to: chapterURL(id, i), options: .atomic)
+                }
+            }
+            library.updateBook(id: bookID) { book in
+                for i in slice { book.chapters[i].content = corrected.chapters[i - base].content }
+                book.syncContentHash = nil
+                book.originalData = nil
+            }
+            try library.commit()
+        }
+        updateJob(id) {
+            $0.fanqieDecoderVersion = FanqieTextDecoder.version
+            $0.completedIndices = Set(0..<count)
+            $0.errorMessage = nil
+        }
+    }
+
     private func run(_ id: UUID) async {
         defer {
             activeTasks[id] = nil
@@ -271,8 +355,14 @@ final class OnlineDownloadManager: ObservableObject {
             resumePendingJobs()
         }
         guard let service, let job = jobs.first(where: { $0.id == id }) else { return }
-        let existing = loadChapterContents(for: job)
         do {
+            if job.needsTextRepair {
+                repairs[id] = "正在检查旧版正文…"
+                defer { repairs[id] = nil }
+                try await repairPrefix(job, service: service)
+            }
+            guard let job = jobs.first(where: { $0.id == id && $0.state == .running }) else { return }
+            let existing = loadChapterContents(for: job)
             try publishPrefix(job)
             var book = try await service.download(
                 job.detail,
@@ -416,8 +506,12 @@ final class OnlineDownloadManager: ObservableObject {
                   var job = try? decoder.decode(OnlineDownloadJob.self, from: data) else { return nil }
             guard job.id == id else { return nil }
             if job.state == .running { job.state = .queued }
-            if job.state != .completed {
-                let files = (try? FileManager.default.contentsOfDirectory(at: chaptersDirectory(id), includingPropertiesForKeys: nil)) ?? []
+            if job.needsTextRepair, job.state == .completed, !job.deliveredToLibrary {
+                job.completedBook = nil
+                job.state = .queued
+            }
+            if job.state != .completed && !job.needsTextRepair {
+                let files = (try? FileManager.default.contentsOfDirectory(at: chaptersDirectory(id, fanqie: job.detail.source.id == "fanqie"), includingPropertiesForKeys: nil)) ?? []
                 job.completedIndices = Set(files.compactMap { Int($0.deletingPathExtension().lastPathComponent) }.filter { job.detail.chapters.indices.contains($0) })
             }
             return job
@@ -484,7 +578,13 @@ final class OnlineDownloadManager: ObservableObject {
     }
 
     private func chaptersDirectory(_ id: UUID) -> URL {
-        jobDirectory(id).appendingPathComponent("chapters", isDirectory: true)
+        let fanqie = jobs.first(where: { $0.id == id })?.detail.source.id == "fanqie"
+        return chaptersDirectory(id, fanqie: fanqie)
+    }
+
+    private func chaptersDirectory(_ id: UUID, fanqie: Bool) -> URL {
+        let folder = fanqie ? "chapters-fq-v\(FanqieTextDecoder.version)" : "chapters"
+        return jobDirectory(id).appendingPathComponent(folder, isDirectory: true)
     }
 
     private func chapterURL(_ id: UUID, _ index: Int) -> URL {
@@ -493,5 +593,8 @@ final class OnlineDownloadManager: ObservableObject {
 
     private func removeChapterFiles(for id: UUID) {
         try? FileManager.default.removeItem(at: chaptersDirectory(id))
+        if jobs.first(where: { $0.id == id })?.detail.source.id == "fanqie" {
+            try? FileManager.default.removeItem(at: chaptersDirectory(id, fanqie: false))
+        }
     }
 }
