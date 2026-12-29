@@ -21,10 +21,10 @@ enum WebDAVError: LocalizedError {
     }
 }
 
-struct WebDAVClient {
+struct WebDAVClient: Sendable {
     private let configuration: WebDAVConfiguration
     private let password: String
-    private let baseURL: URL
+    let baseURL: URL
     private let session: URLSession
 
     init(configuration: WebDAVConfiguration, password: String, session: URLSession = .shared) throws {
@@ -124,9 +124,15 @@ struct WebDAVClient {
         return true
     }
 
-    private func request(method: String, path: String, body: Data? = nil, headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+    func request(method: String, path: String, body: Data? = nil, headers: [String: String] = [:],
+                 limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard !path.hasPrefix("/"), !path.contains(":"), !path.contains("\\"), !path.contains("?"),
+              !path.contains("#"), !path.contains("%"), !path.split(separator: "/").contains("..") else {
+            throw WebDAVError.invalidURL
+        }
         var request = URLRequest(url: url(for: path))
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
         request.httpMethod = method
         request.httpBody = body
         request.timeoutInterval = 30
@@ -135,9 +141,8 @@ struct WebDAVClient {
         request.setValue("NovelReader-WebDAV/3.0", forHTTPHeaderField: "User-Agent")
         request.setValue("utf-8", forHTTPHeaderField: "Accept-Charset")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (data, http)
+        let ceiling = limit ?? (path.hasSuffix(".zip") ? ComicLimits.archive + 16_777_216 : 16_777_216)
+        return try await DAVTransfer(limit: ceiling).run(request, configuration: session.configuration)
     }
 
     private func url(for path: String) -> URL {
@@ -148,7 +153,10 @@ struct WebDAVClient {
         guard !configuration.username.isEmpty else { throw WebDAVError.missingCredentials }
         var raw = configuration.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.hasSuffix("/") { raw += "/" }
-        guard let url = URL(string: raw), url.host != nil else { throw WebDAVError.invalidURL }
+        guard let url = URL(string: raw), url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, !raw.contains("\\"), !configuration.username.contains(":") else {
+            throw WebDAVError.invalidURL
+        }
         guard url.scheme?.lowercased() == "https" else { throw WebDAVError.insecureURL }
         return url
     }
@@ -168,5 +176,63 @@ enum WebDAVPasswordStore {
             else { try vault.write(Data(password.utf8), key: account) }
             return load() == password
         } catch { return false }
+    }
+}
+
+/// One task per delegate. The serial delegate queue owns response and buffer
+/// state. A cancelled operation invalidates only its own transport.
+private final class DAVTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let limit: Int
+    private var bytes = Data()
+    private var failure: Error?
+    private var pending: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+
+    init(limit: Int) { self.limit = limit }
+
+    func run(_ request: URLRequest, configuration: URLSessionConfiguration) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+        configuration.httpCookieStorage = nil
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.dataTask(with: request)
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
+                if Task.isCancelled { waiter.resume(throwing: CancellationError()); return }
+                pending = waiter
+                task.resume()
+                if Task.isCancelled { task.cancel() }
+            }
+        } onCancel: {
+            if task.state == .running { task.cancel() }
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if response.expectedContentLength > limit && dataTask.currentRequest?.httpMethod != "HEAD" { failure = CloudError.limit }
+        completionHandler(failure == nil ? .allow : .cancel)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard data.count <= limit - bytes.count else { failure = CloudError.limit; dataTask.cancel(); return }
+        bytes.append(data)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let waiter = pending
+        pending = nil
+        if let error = failure ?? error {
+            if (error as? URLError)?.code == .cancelled { waiter?.resume(throwing: CancellationError()) }
+            else { waiter?.resume(throwing: error) }
+        } else if let response = task.response as? HTTPURLResponse {
+            waiter?.resume(returning: (bytes, response))
+        } else { waiter?.resume(throwing: URLError(.badServerResponse)) }
     }
 }

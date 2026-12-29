@@ -37,16 +37,25 @@ struct RuleJSON {
     private var position = 0
     private var count = 0
     private var response = false
+    private var depthLimit = 32
+    private var countLimit = 100_000
     private static let invalid = RuleError.invalid("JSON 字段或格式错误")
 
     static func check(_ data: Data, limit: Int = 65536, response: Bool = false) throws {
+        _ = try countValues(data, limit: limit, response: response, depth: 32, maxValues: 100_000)
+    }
+
+    static func countValues(_ data: Data, limit: Int, response: Bool, depth: Int, maxValues: Int) throws -> Int {
         guard !data.isEmpty, data.count <= limit else { throw RuleError.tooLarge }
         guard !data.starts(with: [239,187,191]), String(data: data, encoding: .utf8) != nil else { throw invalid }
         var scanner = Self(bytes: Array(data))
         scanner.response = response
+        scanner.depthLimit = depth
+        scanner.countLimit = maxValues
         try scanner.value(depth: 0)
         scanner.white()
         guard scanner.position == data.count else { throw invalid }
+        return scanner.count
     }
 
     static func object(_ data: Data, limit: Int = 65536) throws -> [String: Any] {
@@ -90,7 +99,7 @@ struct RuleJSON {
 
     private mutating func value(depth: Int) throws {
         count += 1
-        guard depth <= 32, count <= 100_000 else { throw Self.invalid }
+        guard depth <= depthLimit, count <= countLimit else { throw Self.invalid }
         white()
         switch next {
         case 123, 91:
