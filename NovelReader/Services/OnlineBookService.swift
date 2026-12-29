@@ -12,7 +12,6 @@ struct OnlineSearchUpdate: Sendable {
 }
 
 final class OnlineBookService: @unchecked Sendable {
-    private static let userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
     private let searchCache = NovelSearchCache()
     private let parser: HTMLDOMParser
     private let session: URLSession
@@ -27,7 +26,8 @@ final class OnlineBookService: @unchecked Sendable {
         let direct = bundle.url(forResource: "online_sources", withExtension: "json")
         let nested = bundle.url(forResource: "online_sources", withExtension: "json", subdirectory: "Resources")
         guard let url = direct ?? nested else { throw OnlineBookError.missingSourceFile }
-        sources = try JSONDecoder().decode([OnlineBookSource].self, from: Data(contentsOf: url))
+        let builtins = try JSONDecoder().decode([OnlineBookSource].self, from: Data(contentsOf: url))
+        sources = SourceCatalog.novels.currentNovels(from: builtins)
     }
 
     func search(
@@ -51,11 +51,14 @@ final class OnlineBookService: @unchecked Sendable {
                     do {
                         let rows = Array(try await search(source: source, keyword: keyword).prefix(100))
                         try Task.checkCancellation()
+                        await SourceAvailability.shared.record(source.id, outcome: .connected)
                         await searchCache.save(rows, for: key)
                         return (source, rows, nil)
                     } catch {
                         try Task.checkCancellation()
-                        return (source, [], error.localizedDescription)
+                        let status = SourceOutcome.classify(error)
+                        await SourceAvailability.shared.record(source.id, outcome: status)
+                        return (source, [], status.rawValue)
                     }
                 }
             }
@@ -81,7 +84,7 @@ final class OnlineBookService: @unchecked Sendable {
             throw OnlineBookError.invalidSource(result.sourceID)
         }
         if source.id == "fanqie" { return try await fanqie.metadata(for: result) }
-        let detailPage = try await request(urlString: result.url, source: source)
+        let detailPage = try await request(urlString: result.url, source: source, timeout: source.book?.timeoutMillis)
         let bookRule = source.book
         let values = try await parser.details(
             html: detailPage.html,
@@ -114,6 +117,18 @@ final class OnlineBookService: @unchecked Sendable {
     }
 
     func detail(for item: OnlineBookResult) async throws -> OnlineBookDetail {
+        do {
+            let detail = try await loadDetail(item)
+            try Task.checkCancellation()
+            await SourceAvailability.shared.record(item.sourceID, outcome: .connected)
+            return detail
+        } catch {
+            if !Task.isCancelled { await SourceAvailability.shared.record(item.sourceID, outcome: .classify(error)) }
+            throw error
+        }
+    }
+
+    private func loadDetail(_ item: OnlineBookResult) async throws -> OnlineBookDetail {
         if item.sourceID == "fanqie" { return try await fanqie.detail(for: item) }
         let (result, introduction) = try await metadata(for: item)
         guard let source = sources.first(where: { $0.id == result.sourceID }) else { throw OnlineBookError.invalidSource(result.sourceID) }
@@ -217,6 +232,7 @@ final class OnlineBookService: @unchecked Sendable {
     private func search(source: OnlineBookSource, keyword: String) async throws -> [OnlineBookResult] {
         if source.id == "fanqie" { return try await fanqie.search(keyword: keyword) }
         guard let rule = source.search, let resultSelector = rule.result, !resultSelector.isEmpty else { return [] }
+        try await NovelThrottle.shared.reserve(source)
         let firstPage = try await requestSearch(source: source, keyword: keyword)
         var pages = [firstPage]
         var visited = Set<String>()
@@ -257,7 +273,8 @@ final class OnlineBookService: @unchecked Sendable {
             if output.count >= 100 { return Array(output.prefix(100)) }
             for url in extraction.pageURLs where !visited.contains(url) && !pages.contains(where: { $0.url.absoluteString == url }) {
                 if pages.count >= 20 { break }
-                pages.append(try await request(urlString: url, source: source))
+                try await NovelThrottle.shared.reserve(source)
+                pages.append(try await request(urlString: url, source: source, searching: true))
             }
         }
         return output
@@ -322,7 +339,7 @@ final class OnlineBookService: @unchecked Sendable {
     }
 
     private func downloadChapter(_ reference: OnlineChapterReference, source: OnlineBookSource) async throws -> Chapter {
-        let attempts = max(1, (source.crawl?.retries ?? 2) + 1)
+        let attempts = min(6, max(1, (source.crawl?.retries ?? 2) + 1))
         var lastError: Error = OnlineBookError.emptyChapter(reference.title)
         for _ in 0..<attempts {
             do {
@@ -378,6 +395,8 @@ final class OnlineBookService: @unchecked Sendable {
                 try await throttle(source)
             }
         }
+        try Task.checkCancellation()
+        await SourceAvailability.shared.record(source.id, outcome: .classify(lastError))
         throw lastError
     }
 
@@ -407,30 +426,43 @@ final class OnlineBookService: @unchecked Sendable {
             : rule.url.orEmpty.replacingOccurrences(of: "%s", with: formEncode(keyword))
         if rule.method?.lowercased() == "post" {
             let data = (rule.data ?? [:]).mapValues { $0 == "%s" ? keyword : $0 }
-            return try await request(urlString: searchURL, source: source, method: "POST", form: data, timeout: rule.timeoutMillis)
+            return try await request(urlString: searchURL, source: source, method: "POST", form: data, timeout: rule.timeoutMillis, searching: true)
         }
-        return try await request(urlString: searchURL, source: source, timeout: rule.timeoutMillis)
+        return try await request(urlString: searchURL, source: source, timeout: rule.timeoutMillis, searching: true)
     }
 
     private func request(
         urlString: String,
         source: OnlineBookSource,
         method: String = "GET",
-        form: [String: String] = [:], timeout: Int? = nil
+        form: [String: String] = [:], timeout: Int? = nil, searching: Bool = false, redirects: Int = 0
     ) async throws -> FetchedPage {
-        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { throw OnlineBookError.invalidURL }
+        guard redirects <= 5, let url = URL(string: urlString), source.permits(url, searching: searching) else { throw OnlineBookError.invalidURL }
         var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
         request.httpMethod = method
         request.timeoutInterval = Double(timeout ?? source.crawl?.timeout ?? 15_000) / 1000
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(source.browserAgent, forHTTPHeaderField: "User-Agent")
+        if searching, source.id == "shuhaige", let cookie = source.search?.cookies,
+           cookie == "waf_sc=''; HMACCOUNT=''" { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
         request.setValue(source.baseURL, forHTTPHeaderField: "Referer")
         if method == "POST" {
             request.httpBody = Data(form.map { "\(formEncode($0.key))=\(formEncode($0.value))" }.sorted().joined(separator: "&").utf8)
             request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: NoRedirect())
+        guard data.count <= 5 * 1024 * 1024 else { throw RuleError.tooLarge }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<400).contains(http.statusCode) else { throw OnlineBookError.httpStatus(http.statusCode) }
+        if [301,302,303,307,308].contains(http.statusCode),
+           let location = http.value(forHTTPHeaderField: "Location"),
+           let target = URL(string: location, relativeTo: url)?.absoluteURL,
+           !(url.scheme == "https" && target.scheme != "https") {
+            let keepMethod = [307,308].contains(http.statusCode) && target.host == url.host
+            return try await self.request(urlString: target.absoluteString, source: source,
+                                          method: keepMethod ? method : "GET", form: keepMethod ? form : [:],
+                                          timeout: timeout, searching: searching, redirects: redirects + 1)
+        }
+        guard (200..<300).contains(http.statusCode) else { throw OnlineBookError.httpStatus(http.statusCode) }
         let finalURL = http.url ?? url
         return FetchedPage(url: finalURL, html: decodeHTML(data, encodingName: http.textEncodingName))
     }
@@ -521,8 +553,8 @@ final class OnlineBookService: @unchecked Sendable {
     }
 
     private func throttle(_ source: OnlineBookSource) async throws {
-        let minimum = source.crawl?.minimumDelay ?? 500
-        let maximum = source.crawl?.maximumDelay ?? 1_200
+        let minimum = max(0, min(60_000, source.crawl?.minimumDelay ?? 500))
+        let maximum = min(60_000, source.crawl?.maximumDelay ?? 1_200)
         let milliseconds = Int.random(in: minimum...max(minimum, maximum))
         try await Task.sleep(nanoseconds: UInt64(milliseconds) * 1_000_000)
     }

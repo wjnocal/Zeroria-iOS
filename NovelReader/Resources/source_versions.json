@@ -1,0 +1,230 @@
+{
+  "schema": 1,
+  "revision": 4,
+  "novels": [
+    {
+      "id": "fanqie",
+      "name": "番茄小说",
+      "version": 1,
+      "api": 1,
+      "sha256": "d9c797374d5001379d0d5ff72e83281f06e768fdc39b3bbbbc3b50a698aa39fe"
+    },
+    {
+      "id": "xbiqugu",
+      "name": "香书小说",
+      "version": 1,
+      "api": 1,
+      "sha256": "e62450b92eae94470e1ed0c6a8821b8d53a4e8065d2b23371f259d36ea5f59cb"
+    },
+    {
+      "id": "shuhaige",
+      "name": "书海阁小说网",
+      "version": 2,
+      "api": 1,
+      "sha256": "023659b7e730c2ce054cc0306c664c114068cfa6d83e439d5959e94a03b8dc01"
+    },
+    {
+      "id": "mcxs",
+      "name": "梦书中文",
+      "version": 1,
+      "api": 1,
+      "sha256": "1550b5f76c118a9a6a9f9a05055c4e9262b8c5eabd762e330c945478e0c71f1c"
+    },
+    {
+      "id": "nines",
+      "name": "鸟书网",
+      "version": 1,
+      "api": 1,
+      "sha256": "04405fa075363fe6530afcac12c2b0054e72aa748cd8dede10ff660de080e1a0"
+    },
+    {
+      "id": "xbiquwk",
+      "name": "笔尖中文",
+      "version": 1,
+      "api": 1,
+      "sha256": "f68fcea0755404c3f5f8b8151b4144cbf030dd229ce5aaddcc46cba562e5609d"
+    },
+    {
+      "id": "ujxsw",
+      "name": "悠久小说网",
+      "version": 1,
+      "api": 1,
+      "sha256": "4558e07483ef410c8774ee7fcd4da165b4dd5cfca7d70e50cc48f19b38d95c4b"
+    },
+    {
+      "id": "yeudusk",
+      "name": "阅读库",
+      "version": 1,
+      "api": 1,
+      "sha256": "2b406b80b0a576d44ae10b365204bda64e77b9bf5536b3c434a17008b1dd8254"
+    },
+    {
+      "id": "wxsy",
+      "name": "顶点小说",
+      "version": 2,
+      "api": 1,
+      "sha256": "ab6f100854c5c79526e65de2143c634a6536eeca77a29492c20fc8454efb84ed"
+    },
+    {
+      "id": "biquge365",
+      "name": "笔趣阁365",
+      "version": 1,
+      "api": 1,
+      "sha256": "6e941acb139ec16176e7d9cde4e61424af9b25c8733d5a379f840e3782708d79"
+    },
+    {
+      "id": "tianxibook",
+      "name": "新天禧小说",
+      "version": 2,
+      "api": 1,
+      "sha256": "c017546ae5f86483ec1afd19d12c83b0a3bb7503b819ad2602962e6643444ac8"
+    },
+    {
+      "id": "zeroxs",
+      "name": "零点小说",
+      "version": 2,
+      "api": 2,
+      "sha256": "2b1aa0621ba64b64e586c660fe7365d381804c25d7ec0802b5cedd1aab5ac0b7"
+    },
+    {
+      "id": "sudugu",
+      "name": "速读谷",
+      "version": 1,
+      "api": 1,
+      "sha256": "13977fe06b4860f5ba4cd9b7c49bef3ce531f73975e3ae5dda9468b65eb01e3e"
+    },
+    {
+      "id": "xiaoshuohu",
+      "name": "小说虎",
+      "version": 2,
+      "api": 1,
+      "sha256": "6c721c1ea027695a6d84141dccacb0bbb84d2c9d0f028737e8e817a4fed0183c"
+    },
+    {
+      "id": "ttkan",
+      "name": "天天看小说",
+      "version": 1,
+      "api": 1,
+      "sha256": "6fe6c983b7492f1a2154af28fc3256264e733f8b6fab1c4cd1d7d9424ae746f8"
+    },
+    {
+      "id": "xszj",
+      "name": "小说之家",
+      "version": 2,
+      "api": 1,
+      "sha256": "ccfb298859c235b1c44b8695ac721e7c37fce1b8579a5e1fe8416b7ecb6a3600"
+    },
+    {
+      "id": "shuba69",
+      "name": "69书吧",
+      "version": 2,
+      "api": 1,
+      "sha256": "6377ba11ddd7c77c31e5c2782834ffc05e03971f6d0f96208e25c63f0938379f"
+    },
+    {
+      "id": "quanben5",
+      "name": "全本小说网",
+      "version": 1,
+      "api": 1,
+      "sha256": "511d550b86b098cd90faa18244a281e0eaf645fa65733bd73bf7b466b1c12a3e"
+    },
+    {
+      "id": "dxmwx",
+      "name": "大熊猫文学",
+      "version": 1,
+      "api": 1,
+      "sha256": "7303cb342dc49a83c976303029d9f3ed192bcf7e914fb90434d0166b3a9607f3"
+    },
+    {
+      "id": "kks101",
+      "name": "101看书",
+      "version": 2,
+      "api": 1,
+      "sha256": "820dd5894c039d6d5cf220b95ef6edd4a538137b7f93bd8a7fa0ed043e0fe382"
+    },
+    {
+      "id": "xhytd",
+      "name": "黄易天地",
+      "version": 1,
+      "api": 1,
+      "sha256": "a7811c2cf32b4082e234851a33f5149dd2c2a489f2bdb605da16ee231023ee18"
+    },
+    {
+      "id": "dushu96",
+      "name": "96读书",
+      "version": 2,
+      "api": 1,
+      "sha256": "097c44bd262c72569a3022c86bd50ecf869e28f3a3fe4b96c3dc07d24f2304f4"
+    },
+    {
+      "id": "dongtanxs",
+      "name": "东滩小说",
+      "version": 1,
+      "api": 1,
+      "sha256": "7e81dc880a67e4aeeabd31595b3fbb2aec4ef227d9557c531abb80c77baf408b"
+    },
+    {
+      "id": "d8zw",
+      "name": "第八中文网",
+      "version": 3,
+      "api": 1,
+      "sha256": "136499a2e9e16ebac466e2299f7cb215fa68e9e04b9b29f8b91b406195862c63"
+    },
+    {
+      "id": "bqg52",
+      "name": "笔趣阁52",
+      "version": 1,
+      "api": 1,
+      "sha256": "f83b31746839eb16b45f32d63119bc5245eaeeb5ccf2362c34aed4efcd77981c"
+    },
+    {
+      "id": "snxsw",
+      "name": "少年小说网",
+      "version": 1,
+      "api": 1,
+      "sha256": "45102b3505726238115011923dc884aa874797d192cc07c16773162882fc5d3e"
+    },
+    {
+      "id": "xbiqugeinfo",
+      "name": "新笔趣阁小说网",
+      "version": 2,
+      "api": 1,
+      "sha256": "fe8243b1cdcf828135ef27df441780f031df39692dbffdd2c49d0d7f2eee21f4"
+    },
+    {
+      "id": "bqginfo",
+      "name": "笔趣阁info",
+      "version": 1,
+      "api": 1,
+      "sha256": "af82353d98d5852c48d0f5d262cbaef530e0111d626acf243f853280e888bbde"
+    },
+    {
+      "id": "fsshu",
+      "name": "笔趣屋",
+      "version": 2,
+      "api": 1,
+      "sha256": "7a97b23e6dd497ffc5255e3b24e26f9df59dad98a79c04496f6b9af27b142569"
+    },
+    {
+      "id": "xbiqugecc",
+      "name": "笔趣阁中文网",
+      "version": 2,
+      "api": 2,
+      "sha256": "7bdf2ef9254a8c9b55dc218e38152664fc3418af86cae580026d1c33e92d5ad2"
+    },
+    {
+      "id": "hetushu",
+      "name": "和图书",
+      "version": 2,
+      "api": 1,
+      "sha256": "3d88b4aeb8d44a5231e2a342d965f74ad7eea656f774db1d4d9ce30631e6c2ed"
+    },
+    {
+      "id": "linovelib",
+      "name": "哔哩轻小说",
+      "version": 1,
+      "api": 1,
+      "sha256": "757f6ffc8eca3615fb73f808bf29230f2d8384fb8b494012b9fbb50ee6572739"
+    }
+  ]
+}

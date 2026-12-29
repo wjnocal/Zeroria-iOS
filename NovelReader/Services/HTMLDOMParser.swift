@@ -158,7 +158,10 @@ final class HTMLDOMParser: NSObject, WKNavigationDelegate {
           const content=element.getAttribute('content'); if(content) return clean(content);
           return clean(element.textContent || '');
         };
-        const pageLinks = rule => { const out=[]; for(const e of select(doc,rule)){ const u=absolute(e,'href')||absolute(e,'value'); if(u&&!out.includes(u))out.push(u); } return out; };
+        const pageLinks = rule => {
+          if (rule === "//div[@class='onlypc']//div//a[not(text()='首页') and not(text()='上一页') and not(text()='下一页') and not(text()='尾页')]")
+            return [...doc.querySelectorAll('div.onlypc div a')].filter(a=>!['首页','上一页','下一页','尾页'].includes(clean(a.textContent))).map(a=>absolute(a)).filter(Boolean);
+          const out=[]; for(const e of select(doc,rule)){ const u=absolute(e,'href')||absolute(e,'value'); if(u&&!out.includes(u))out.push(u); } return out; };
         if(operation==='search'){
           const rows=[]; for(const scope of select(doc,options.result)){
             const row={}; for(const [key,rule] of Object.entries(options.fields||{})) row[key]=value(scope,rule,key!=='url');

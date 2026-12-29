@@ -35,6 +35,11 @@ struct ContentView: View {
         .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
         .tint(Color.pine)
         .environmentObject(releases)
+        .task(id: phase) {
+            guard phase == .active, !ProcessInfo.processInfo.readerIsTesting else { return }
+            await SourceCatalog.novels.refresh(automatic: true)
+            await SourceCatalog.comics.refresh(automatic: true)
+        }
     }
 
     private var tabs: some View {

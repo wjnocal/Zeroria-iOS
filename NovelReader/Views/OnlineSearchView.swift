@@ -13,6 +13,7 @@ struct OnlineSearchView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var updates: UpdateCenter
     @StateObject private var model = OnlineSearchModel()
+    @ObservedObject private var catalog = SourceCatalog.novels
     @AppStorage("online.selectedSources") private var selectedSources = "default"
     @AppStorage("online.previews.v1") private var previewData = Data()
     @AppStorage("online.history") private var historyData = Data()
@@ -161,6 +162,7 @@ struct OnlineSearchView: View {
         .sheet(item: $detailRequest) { request in
             OnlineBookDetailView(service: model.service, request: request)
         }
+        .onChange(of: catalog.generation) { _, _ in model.reload() }
         .onDisappear { model.cancelSearch() }
     }
 
@@ -187,7 +189,7 @@ private final class OnlineSearchModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var failedSources: [String: String] = [:]
     private(set) var lastQuery = ""
-    let service: OnlineBookService?
+    @Published private(set) var service: OnlineBookService?
     var sources: [OnlineBookSource] { service?.sources ?? [] }
     private var task: Task<Void, Never>?
     private var searchID = UUID()
@@ -197,6 +199,14 @@ private final class OnlineSearchModel: ObservableObject {
     init() {
         do { service = try OnlineBookService() }
         catch { service = nil; errorMessage = error.localizedDescription }
+    }
+
+    func reload() {
+        do {
+            let replacement = try OnlineBookService()
+            // The current request and open details keep their snapshot.
+            service = replacement
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func search(keyword: String, sourceIDs: Set<String>, library: LibraryStore, updates: UpdateCenter, retry: Bool = false) {
@@ -349,6 +359,7 @@ private struct OnlineBookSourcePickerView: View {
 }
 
 private struct OnlineSourceSelectionView: View {
+    @ObservedObject private var health = SourceAvailability.shared
     @Environment(\.dismiss) private var dismiss
     var sources: [OnlineBookSource]
     @Binding var encodedSelection: String
@@ -362,7 +373,11 @@ private struct OnlineSourceSelectionView: View {
 
     var body: some View {
         NavigationStack {
-            List(sources.filter(\.isEnabled)) { source in
+            List {
+                NavigationLink { NovelSourcesView() } label: {
+                    Label("书源更新与检测", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(Color.pine)
+                }
+                ForEach(sources.filter(\.isEnabled)) { source in
                 HStack {
                 Button { toggle(source.id) } label: {
                     HStack(alignment: .top) {
@@ -372,6 +387,9 @@ private struct OnlineSourceSelectionView: View {
                                 if !source.isSearchable { Text("仅直链").font(.caption2).foregroundStyle(.secondary) }
                                 if source.mayRequireVerification == true { Text("可能需验证").font(.caption2).foregroundStyle(Color.seal) }
                                 if source.requiresProxy { Text("需代理").font(.caption2).foregroundStyle(Color.pine) }
+                            }
+                            if health.records[source.id]?.unavailable() == true {
+                                Label("站点暂时不可用，可稍后复测", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Color.seal)
                             }
                             if !source.comment.orEmpty.isEmpty {
                                 Text(source.comment.orEmpty).font(.caption).foregroundStyle(.secondary)
@@ -383,6 +401,7 @@ private struct OnlineSourceSelectionView: View {
                     }
                 }.buttonStyle(.borderless).disabled(!source.isSearchable)
                 Button("官网") { dismiss(); browse(source.baseURL) }.buttonStyle(.borderless).font(.caption)
+                }
                 }
             }
             .navigationTitle("选择搜索书源")

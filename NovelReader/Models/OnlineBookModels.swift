@@ -14,6 +14,7 @@ struct OnlineBookSource: Codable, Identifiable, Hashable, Sendable {
     var toc: TocRule?
     var chapter: ChapterRule?
     var crawl: CrawlRule?
+    var browserProfile: String?
 
     var isEnabled: Bool { enabled ?? true }
     var requiresProxy: Bool { needProxy ?? false }
@@ -22,13 +23,15 @@ struct OnlineBookSource: Codable, Identifiable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, defaultSelected, mayRequireVerification, needProxy, comment, search, book, toc, chapter, crawl
+        case id, name, enabled, defaultSelected, mayRequireVerification, needProxy, comment, search, book, toc, chapter, crawl, browserProfile
         case baseURL = "baseUrl"
     }
 
     struct SearchRule: Codable, Hashable, Sendable {
         var disabled: Bool?
         var stripTitlePrefix: Bool?
+        var minIntervalMillis: Int?
+        var cookies: String?
         var timeoutMillis: Int?
         var url: String?
         var method: String?
@@ -44,6 +47,7 @@ struct OnlineBookSource: Codable, Identifiable, Hashable, Sendable {
     }
 
     struct BookRule: Codable, Hashable, Sendable {
+        var timeoutMillis: Int?
         var url: String?
         var bookName: String?
         var author: String?

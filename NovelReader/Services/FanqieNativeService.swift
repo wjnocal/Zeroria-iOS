@@ -244,7 +244,7 @@ private actor FanqieRequestGate {
     }
 }
 
-private enum FanqieNativeError: LocalizedError {
+enum FanqieNativeError: LocalizedError {
     case unavailable, sessionUnavailable, invalidPage, invalidWork, invalidDirectory, noReadableChapters, invalidChapter(String), truncatedChapter(String)
     var errorDescription: String? {
         switch self {

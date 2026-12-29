@@ -104,7 +104,14 @@ struct BookUpdate: Identifiable {
     @Published var status = [String: String]()
     private var lastCheck: Date?
     private var checking = Set<UUID>()
-    private lazy var service = try? OnlineBookService()
+    private var cached: (UUID, OnlineBookService)?
+    private var service: OnlineBookService? {
+        let generation = SourceCatalog.novels.generation
+        if let cached, cached.0 == generation { return cached.1 }
+        guard let current = try? OnlineBookService() else { return nil }
+        cached = (generation, current)
+        return current
+    }
 
     func monitor(_ library: LibraryStore) async {
         while !Task.isCancelled {
