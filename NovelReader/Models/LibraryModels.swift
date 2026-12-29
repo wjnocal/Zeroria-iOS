@@ -304,6 +304,7 @@ struct WebDAVConfiguration: Codable, Hashable, Sendable {
     var username = ""
     // nil denotes an existing v1 account. Newly saved accounts explicitly choose a mode.
     var protocolVersion: Int?
+    var scopedCredential: Bool?
     var accountID: String {
         var url = URLComponents(string: serverURL)
         let host = url?.host?.lowercased()

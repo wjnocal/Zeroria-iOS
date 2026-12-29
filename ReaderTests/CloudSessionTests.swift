@@ -336,3 +336,41 @@ extension CloudSessionTests {
         XCTAssertNil(b.replica.archive.avatar)
     }
 }
+
+extension CloudSessionTests {
+    func testConcurrentEditionsSeparatedAndNoAutomaticUploadOfCopy() async throws {
+        let box = CloudFixture()
+        await box.seed(try CloudSamples.base(),zip:CloudSamples.zip)
+        let a = CloudPeer(box,root,CloudSamples.android)
+        let b = CloudPeer(box,root,CloudSamples.phone,registered:false)
+        try await a.choose(id)
+        try await a.run()
+        try await b.run(.enable("phone"))
+        try await b.choose(id)
+        try await b.run(.device(b.state.device,["options":.object(["newBooks":true])]))
+        try await b.run()
+        let original = try b.book().id
+        try a.edit {
+            $0.syncContentHash = nil
+            $0.chapters[0].content += "新版本 A"
+        }
+        try b.edit {
+            $0.syncContentHash = nil
+            $0.chapters[0].content += "本地修改 B"
+            $0.notes = [ReadingNote(chapterIndex:0,chapterTitle:"第一章",selectedText:"修改",text:"保留")]
+        }
+        try await a.run()
+        try await b.run()
+        XCTAssertTrue(b.state.conflicts[id]?.fields.contains("content") == true)
+        try await b.run(.keepBoth(id))
+        XCTAssertEqual(b.replica.archive.books.count,2)
+        let retained = try XCTUnwrap(b.replica.archive.books.first { $0.id == original })
+        XCTAssertTrue(retained.chapters[0].content.hasSuffix("本地修改 B"))
+        XCTAssertEqual(retained.notes.first?.text,"保留")
+        XCTAssertNotEqual(retained.syncID,id)
+        XCTAssertTrue(try b.book().chapters[0].content.hasSuffix("新版本 A"))
+        try await b.run()
+        XCTAssertNil(b.ledger?.books[retained.syncID])
+        XCTAssertEqual(b.ledger?.books.count,1)
+    }
+}

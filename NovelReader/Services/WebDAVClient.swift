@@ -166,15 +166,17 @@ enum WebDAVPasswordStore {
     // Retain the pre-v2 service and account so an upgrade can use the saved password.
     private static let vault = LocalVault("webdav")
     private static let account = "default"
-    static func load() -> String {
-        guard let data = try? vault.read(account) else { return "" }
+    static func load(for configuration: WebDAVConfiguration? = nil) -> String {
+        let key = configuration.flatMap { $0.scopedCredential == true ? $0.accountID : nil } ?? account
+        guard let data = try? vault.read(key) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
     }
-    @discardableResult static func save(_ password: String) -> Bool {
+    @discardableResult static func save(_ password: String, for configuration: WebDAVConfiguration? = nil) -> Bool {
+        let key = configuration.flatMap { $0.scopedCredential == true ? $0.accountID : nil } ?? account
         do {
-            if password.isEmpty { try vault.remove(account) }
-            else { try vault.write(Data(password.utf8), key: account) }
-            return load() == password
+            if password.isEmpty { try vault.remove(key) }
+            else { try vault.write(Data(password.utf8), key: key) }
+            return load(for: configuration) == password
         } catch { return false }
     }
 }

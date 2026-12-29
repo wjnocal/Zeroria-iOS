@@ -41,6 +41,7 @@ struct LibraryView: View {
     @State private var importing = false
     @State private var managing = false
     @State private var showGuide = false
+    @State private var cloud = false
     @State private var selected = Set<UUID>()
     @State private var deleting = Set<UUID>()
     @State private var editingCategory = false
@@ -141,6 +142,7 @@ struct LibraryView: View {
         .sheet(item: $detail) { BookDetailSheet(bookID: $0.id) }
         .sheet(isPresented: $folders, onDismiss: { if !categories.contains(filter) { filter = "全部" } }) { FolderManager(comics: comics) }
         .sheet(isPresented: $imports) { ImportHistory() }
+        .sheet(isPresented: $cloud) { CloudSheet() }
         .sheet(isPresented: $showGuide) { GuideView() }
         .readerPresentation($reading, closeParent: false) { route in
             ReaderView(bookID: route.book)
@@ -154,7 +156,7 @@ struct LibraryView: View {
                 filter = "全部"
             }
             Button("取消", role: .cancel) {}
-        } message: { _ in Text("书签和笔记也会删除。下次同步时，删除记录将同步到其他设备。") }
+        } message: { _ in Text(library.archive.webDAV?.v2Scope != nil ? "本机书签和笔记也会移除。下次同步时将停止跟进，云端和其他设备仍保留副本。" : library.archive.webDAV == nil ? "本机书签和笔记也会移除。" : "书签和笔记也会删除。旧版全量同步会将删除记录同步到其他设备。") }
         .alert("移动到分类", isPresented: $editingCategory) {
             TextField("分类名称", text: $category)
             Button("确定") { move(category) }
@@ -224,6 +226,7 @@ struct LibraryView: View {
                     }
                 }
                 Menu {
+                    Button("云端书架", systemImage: "icloud") { cloud = true }.accessibilityIdentifier("shelf.cloud")
                     Button("从文件导入", systemImage: "folder") { importing = true }
                     if comics {
                         Button("漫画源管理", systemImage: "rectangle.stack") { openManga(.sources) }
@@ -242,9 +245,9 @@ struct LibraryView: View {
                     Button("导入记录", systemImage: "clock") { imports = true }
                     Button("阅读指南", systemImage: "questionmark.circle") { showGuide = true }
                 } label: {
-                    Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 44, height: 44)
+                    Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
                         .crystal(Circle(), active: true)
-                }.foregroundStyle(.primary).accessibilityLabel("添加书籍")
+                }.foregroundStyle(.primary).accessibilityLabel("书架更多").accessibilityIdentifier("shelf.more")
             }
         }
     }

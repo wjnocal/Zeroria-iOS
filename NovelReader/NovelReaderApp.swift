@@ -52,13 +52,14 @@ struct NovelReaderApp: App {
                 .task(id: phase) {
                     guard phase == .active, !ProcessInfo.processInfo.readerIsTesting else { return }
                     while !Task.isCancelled {
-                        if UserDefaults.standard.bool(forKey: "webdav.auto") { await library.sync(automatic: true) }
+                        if library.cloud.automatic { await library.sync(automatic: true) }
                         library.queueMissingCovers(library.books)
                         await MangaLibrary.shared.scheduledCheck()
                         try? await Task.sleep(for: .seconds(900))
                     }
                 }
                 .task(id: phase) {
+                    library.cloud.foreground = phase == .active
                     switch phase {
                     case .active:
                         downloads.foreground()

@@ -5,6 +5,7 @@ final class ReaderUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app.launchArguments = ["-ReaderUITest", "-library.comics", name.contains("testComic") ? "YES" : "NO", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
+        if name.contains("CloudShelf") { app.launchArguments.append("-CloudFixture") }
         if name.contains("testRelease") { app.launchArguments.append("-ReleaseFixture") }
         if name.contains("testComicOnline") { app.launchArguments += ["-MangaFixture", "-manga.source", "mangadex"] }
         else if name.contains("testComic") { app.launchArguments.append("-ComicFixture") }
@@ -306,5 +307,35 @@ extension ReaderUITests {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         title.tap()
         XCTAssertTrue(app.buttons["自动滚动"].waitForExistence(timeout: 5))
+    }
+}
+
+extension ReaderUITests {
+    func testCloudShelf() { exerciseCloudShelf() }
+    func testComicCloudShelf() { exerciseCloudShelf() }
+    private func exerciseCloudShelf() {
+        func click(_ name:String) {
+            let button = app.buttons[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout:8),name)
+            button.tap()
+        }
+        click("shelf.more")
+        click("shelf.cloud")
+        let enable = app.buttons["cloud.enable"].firstMatch
+        XCTAssertTrue(enable.waitForExistence(timeout:8))
+        shot("云端只读预览")
+        enable.tap()
+        click("登记本机")
+        XCTAssertTrue(app.buttons["cloud.sync"].firstMatch.waitForExistence(timeout:6))
+        click("本机")
+        let book = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "cloud.item.")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout:6))
+        book.tap()
+        click("cloud.continuous")
+        XCTAssertTrue(app.buttons["停止持续同步"].firstMatch.waitForExistence(timeout:10))
+        shot("持续同步详情")
+        click("各设备的同步选项")
+        XCTAssertTrue(app.switches["持续同步"].firstMatch.waitForExistence(timeout:6))
+        shot("单书选项")
     }
 }

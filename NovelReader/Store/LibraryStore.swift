@@ -4,8 +4,9 @@ import Foundation
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published var archive: LibraryArchive {
-        didSet { revision &+= 1; scheduleSave() }
+        didSet { revision &+= 1; scheduleSave(); cloud.shelfChanged() }
     }
+    let cloud: CloudHub
     @Published var errorMessage: String?
     @Published var isImporting = false
     @Published var syncStatus = ""
@@ -15,20 +16,33 @@ final class LibraryStore: ObservableObject {
 
     func sync(automatic: Bool = false) async {
         guard !syncing, conflict == nil, let config = archive.webDAV else { return }
-        let password = WebDAVPasswordStore.load()
+        if config.protocolVersion == 2 || cloud.state?.enabled == true {
+            await cloud.execute(.sync, automatic: automatic)
+            return
+        }
+        guard !cloud.busy, !cloud.blocked, (config.protocolVersion ?? 1) == 1 else { return }
+        let password = WebDAVPasswordStore.load(for: config)
         guard !password.isEmpty else { syncStatus = "请重新输入密码"; return }
         syncing = true
         defer { syncing = false }
         syncStatus = "正在合并书架与进度…"
         let baseline = revision
         do {
-            let result = try await AndroidSyncEngine.synchronize(archive: archive, configuration: config,
+            var legacy = archive
+            legacy.readingEvents.removeAll { $0.cloudAccount != nil }
+            legacy.syncMetadata?.tombstones.removeAll { $0.cloudAccount != nil }
+            let result = try await AndroidSyncEngine.synchronize(archive: legacy, configuration: config,
                                                                   password: password, resolutions: resolutions)
             guard revision == baseline else {
                 syncStatus = "同步期间本地内容已变化，已保留本机修改，请再次同步。"
                 return
             }
-            archive = result.archive
+            var merged = result.archive
+            merged.syncMetadata?.tombstones.append(contentsOf: (archive.syncMetadata?.tombstones ?? []).filter { $0.cloudAccount != nil })
+            let logged = Set(merged.readingEvents.map(\.id))
+            merged.readingEvents += archive.readingEvents.filter { $0.cloudAccount != nil && !logged.contains($0.id) }
+            try persist(merged)
+            archive = merged
             resolutions.removeAll()
             syncStatus = "同步完成 · 上传 \(result.uploadedBooks) 本，下载 \(result.downloadedBooks) 本"
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "webdav.last")
@@ -47,13 +61,30 @@ final class LibraryStore: ObservableObject {
     }
 
     func disconnect() {
-        WebDAVPasswordStore.save("")
+        guard !syncing, let current = archive.webDAV else { return }
+        cloud.stop()
+        var updated = archive
+        updated.webDAV = nil
+        do { try persist(updated) }
+        catch { syncStatus = CloudError.local.localizedDescription; return }
+        let cleared = WebDAVPasswordStore.save("", for: current)
         UserDefaults.standard.removeObject(forKey: "webdav.last")
         UserDefaults.standard.removeObject(forKey: "webdav.auto")
-        archive.webDAV = nil
+        archive = updated
+        resetDAVContext()
+        syncStatus = cleared ? "" : "已经断开连接，本机钥匙串暂时无法清除凭据"
+    }
+
+    func resetDAVContext() {
         resolutions = [:]
         conflict = nil
-        syncStatus = ""
+        cloud.attach(self)
+    }
+
+    func persist(_ snapshot: LibraryArchive) throws {
+        pendingSave?.cancel()
+        do { try writer.sync { try disk.save(snapshot) } }
+        catch { scheduleSave(); throw error }
     }
 
     func setAvatar(_ data: Data?) {
@@ -81,6 +112,7 @@ final class LibraryStore: ObservableObject {
         if let directoryOverride { directory = directoryOverride }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         disk = LibraryDisk(directory: directory)
+        cloud = CloudHub(root: directory)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = []
@@ -109,6 +141,10 @@ final class LibraryStore: ObservableObject {
                 archive = LibraryArchive(books: [comic])
             }
         }
+        #endif
+        cloud.attach(self)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-CloudFixture") { prepareCloudPreview() }
         #endif
     }
 

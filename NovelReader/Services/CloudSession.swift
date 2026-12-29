@@ -23,7 +23,7 @@ struct CloudState: Codable, Sendable {
     var removedAt = [String:Date]()
     var appliedTrash = Set<String>()
     var notifications = [String:String]()
-    var activeLedger = false
+    var foregroundAllowed: Bool?
 }
 
 struct CloudStorage: Sendable {
@@ -165,6 +165,10 @@ actor CloudSession {
         if case .enable = action { try await journal.remote.prepare() }
         ledger = try await journal.read(absentOK: !state.enabled)
         if state.enabled, ledger.devices[state.device] == nil { throw CloudError.lost }
+        if automatic && (!me.on("auto") || me.paused || me.removed) {
+            state.foregroundAllowed = false
+            return CloudOutcome(state:state,replica:local,ledger:ledger,legacy:nil,status:"自动同步已暂停")
+        }
         switch action {
         case .preview: status = state.enabled ? "已刷新云端书架" : "只读预览 · 尚未启用选择同步"
         case .migration:
@@ -183,6 +187,7 @@ actor CloudSession {
             try await command(action)
         }
         try Task.checkCancellation()
+        if state.enabled { state.foregroundAllowed = me.on("auto") && !me.paused && !me.removed }
         return CloudOutcome(state:state,replica:local,ledger:ledger,legacy:legacy,status:status)
     }
 
