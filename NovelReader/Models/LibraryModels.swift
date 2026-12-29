@@ -135,6 +135,7 @@ struct BookRecord: Identifiable, Codable, Hashable, Sendable {
     var lastReadAt: Date?
     var originalData: Data?
     var originalExtension: String?
+    var comicPreferences: ComicPreferences?
     var exportExtension: String {
         if let ext = originalExtension, ["txt","epub","zip","cbz"].contains(ext) { return ext }
         return fileType == .comic ? comicExtension : fileType == .epub ? "epub" : "txt"

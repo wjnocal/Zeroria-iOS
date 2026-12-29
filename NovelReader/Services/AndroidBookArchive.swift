@@ -1,5 +1,6 @@
 import Compression
 import CryptoKit
+import zlib
 import Foundation
 
 enum AndroidBookArchiveError: LocalizedError {
@@ -267,16 +268,9 @@ private struct ReadableZIP {
 }
 
 enum CRC32 {
-    private static let table = (0..<256).map { i in
-        var value = UInt32(i)
-        for _ in 0..<8 { value = (value >> 1) ^ (value & 1 == 1 ? 0xEDB88320 : 0) }
-        return value
-    }
     static func checksum(_ data: Data) -> UInt32 {
         data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
-            var crc = UInt32.max
-            for byte in buffer { crc = table[Int((crc ^ UInt32(byte)) & 255)] ^ (crc >> 8) }
-            return crc ^ UInt32.max
+            UInt32(crc32_z(0, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count))
         }
     }
 }
@@ -285,5 +279,67 @@ private extension Data {
     mutating func appendLE<T: FixedWidthInteger>(_ value: T) {
         var little = value.littleEndian
         Swift.withUnsafeBytes(of: &little) { append(contentsOf: $0) }
+    }
+}
+
+extension StoredZIP {
+    /// Copy one page at a time. The returned mapping owns the temporary file's
+    /// contents until LibraryDisk has written the permanent private copy.
+    static func comicFolder(_ urls: [URL]) throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: url, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let output = try FileHandle(forWritingTo: url)
+        defer { try? output.close() }
+        var central = Data(), total = 0, count = 0, offset = 0
+        for source in urls {
+            try Task.checkCancellation()
+            let props = try source.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
+            guard props.isRegularFile == true, props.isSymbolicLink != true, let length = props.fileSize, length > 0 else { continue }
+            guard length <= ComicLimits.image else { throw LibraryError.invalidEPUB("单个文件超过 40 MiB") }
+            let stream = try FileHandle(forReadingFrom: source)
+            defer { try? stream.close() }
+            guard let payload = try stream.read(upToCount: length + 1), payload.count == length else {
+                throw LibraryError.invalidEPUB("导入期间文件发生变化")
+            }
+            guard let ext = ComicParser.imageExtension(payload) else { continue }
+            count += 1
+            try ComicLimits.add(length, count: count, total: &total)
+            let name = Data(String(format: "%05d.", count).appending(ext).utf8)
+            var common = Data()
+            common.appendLE(UInt16(20))
+            common.appendLE(UInt16(0x0800))
+            common.append(Data(count: 6))
+            common.appendLE(CRC32.checksum(payload))
+            common.appendLE(UInt32(length))
+            common.appendLE(UInt32(length))
+            common.appendLE(UInt16(name.count))
+            common.appendLE(UInt16(0))
+            var header = Data()
+            header.appendLE(UInt32(0x04034B50))
+            header.append(common)
+            header.append(name)
+            central.appendLE(UInt32(0x02014B50))
+            central.appendLE(UInt16(20))
+            central.append(common)
+            central.append(Data(count: 10))
+            central.appendLE(UInt32(offset))
+            central.append(name)
+            try output.write(contentsOf: header)
+            try output.write(contentsOf: payload)
+            offset += header.count + length
+        }
+        guard count > 0 else { throw LibraryError.invalidEPUB("文件夹里没有可读图片") }
+        let size = central.count
+        central.appendLE(UInt32(0x06054B50))
+        central.appendLE(UInt32(0))
+        central.appendLE(UInt16(count))
+        central.appendLE(UInt16(count))
+        central.appendLE(UInt32(size))
+        central.appendLE(UInt32(offset))
+        central.appendLE(UInt16(0))
+        try output.write(contentsOf: central)
+        try output.synchronize()
+        return try Data(contentsOf: url, options: .alwaysMapped)
     }
 }

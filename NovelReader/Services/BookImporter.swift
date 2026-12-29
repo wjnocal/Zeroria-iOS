@@ -7,6 +7,9 @@ enum BookImporter {
             if didAccess { url.stopAccessingSecurityScopedResource() }
         }
 
+        if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+            return try ComicParser.folder(url)
+        }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let title = url.deletingPathExtension().lastPathComponent
         var record: BookRecord

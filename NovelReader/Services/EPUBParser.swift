@@ -1,6 +1,7 @@
 import Compression
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 enum EPUBParser {
     private struct ManifestItem {
@@ -256,19 +257,22 @@ enum ComicParser {
     static func parse(data: Data, fallbackTitle: String) throws -> BookRecord {
         let archive = try ZIPArchive(data: data)
         let paths = archive.paths().filter { path in
-            let lower = path.lowercased()
-            guard !lower.hasPrefix("__macosx/"), !lower.hasSuffix("/") else { return false }
-            return isImage(path)
+            !path.hasSuffix("/") && !path.split(separator: "/").contains { $0.hasPrefix(".") || $0.lowercased() == "__macosx" }
         }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        guard !paths.isEmpty else { throw LibraryError.invalidEPUB("漫画压缩包中没有图片") }
-        var total = 0
-        for path in paths { try ComicLimits.add(archive.size(of: path), count: paths.count, total: &total) }
-        let valid = paths.filter { path in
-            guard let imageData = try? archive.data(for: path),
-                  let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-                  CGImageSourceGetCount(source) > 0,
-                  CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil else { return false }
-            return true
+        var total = 0, examined = 0
+        var valid: [String] = []
+        for path in paths {
+            try Task.checkCancellation()
+            let length = archive.size(of: path)
+            guard length > 0 else { continue }
+            // Bound the bytes expanded for non-image sidecars, too.
+            guard length <= ComicLimits.image, examined <= ComicLimits.archive + 8 * 1024 * 1024 - length else {
+                throw LibraryError.invalidEPUB("图片或附加文件超出大小限制")
+            }
+            examined += length
+            guard let bytes = try archive.data(for: path), imageExtension(bytes) != nil else { continue }
+            try ComicLimits.add(length, count: valid.count + 1, total: &total)
+            valid.append(path)
         }
         guard !valid.isEmpty else { throw LibraryError.invalidEPUB("漫画压缩包中的图片无法读取") }
         let cover = try archive.data(for: valid[0])
@@ -411,5 +415,49 @@ struct ZIPArchive {
             | (UInt32(data[offset + 1]) << 8)
             | (UInt32(data[offset + 2]) << 16)
             | (UInt32(data[offset + 3]) << 24)
+    }
+}
+
+extension ComicParser {
+    static func imageExtension(_ data: Data) -> String? {
+        guard !data.isEmpty, data.count <= ComicLimits.image,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let uti = CGImageSourceGetType(source) as String?,
+              let type = UTType(uti), type.conforms(to: .image),
+              let ext = type.preferredFilenameExtension, extensions.contains(ext.lowercased()),
+              CGImageSourceGetCount(source) > 0, CGImageSourceGetStatus(source) == .statusComplete,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              (1...100_000).contains(w), (1...100_000).contains(h), w * h <= 200_000_000 else { return nil }
+        return ext
+    }
+
+    static func folder(_ root: URL) throws -> BookRecord {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+        guard try root.resourceValues(forKeys: keys).isSymbolicLink != true else { throw LibraryError.unsupportedFile }
+        var failure: Error?
+        guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, error in
+            failure = error
+            return false
+        }) else { throw LibraryError.unsupportedFile }
+        var files = [URL]()
+        for case let url as URL in walk {
+            try Task.checkCancellation()
+            let attrs = try url.resourceValues(forKeys: keys)
+            if attrs.isSymbolicLink == true || url.lastPathComponent.lowercased() == "__macosx" {
+                walk.skipDescendants()
+                continue
+            }
+            guard attrs.isRegularFile == true else { continue }
+            guard files.count < 10_000 else { throw LibraryError.invalidEPUB("文件夹项目过多，请按卷导入") }
+            files.append(url)
+        }
+        if let failure { throw failure }
+        files.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        let data = try StoredZIP.comicFolder(files)
+        var book = try parse(data: data, fallbackTitle: root.lastPathComponent)
+        book.originalExtension = "cbz"
+        return book
     }
 }

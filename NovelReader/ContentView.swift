@@ -39,6 +39,7 @@ struct ContentView: View {
             guard phase == .active, !ProcessInfo.processInfo.readerIsTesting else { return }
             await SourceCatalog.novels.refresh(automatic: true)
             await SourceCatalog.comics.refresh(automatic: true)
+            await ComicImports.shared.refreshSubscriptions()
         }
     }
 

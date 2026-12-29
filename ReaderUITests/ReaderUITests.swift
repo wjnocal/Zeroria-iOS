@@ -228,3 +228,35 @@ final class ReaderUITests: XCTestCase {
         }
     }
 }
+
+extension ReaderUITests {
+    func testComicModesAndThumbnails() {
+        let title = app.staticTexts["江畔画册"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        title.tap()
+        let settings = app.buttons["漫画阅读设置"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 6))
+        settings.tap()
+        let spreads = app.buttons["双页"].firstMatch
+        XCTAssertTrue(spreads.waitForExistence(timeout: 4))
+        spreads.tap()
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 4))
+        shot("漫画双页与窄屏回退")
+        app.buttons["缩略图"].tap()
+        let target = app.buttons.matching(NSPredicate(format: "label CONTAINS '第 2 页'")).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        shot("漫画缩略图")
+        target.tap()
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 4))
+        settings.tap()
+        app.buttons["条漫"].firstMatch.tap()
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["自动滚动"].waitForExistence(timeout: 5))
+        shot("条漫控制栏")
+        app.buttons["返回书架"].tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        XCTAssertTrue(app.buttons["自动滚动"].waitForExistence(timeout: 5))
+    }
+}

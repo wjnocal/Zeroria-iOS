@@ -36,12 +36,14 @@ struct RuleJSON {
     private let bytes: [UInt8]
     private var position = 0
     private var count = 0
+    private var response = false
     private static let invalid = RuleError.invalid("JSON 字段或格式错误")
 
-    static func check(_ data: Data, limit: Int = 65536) throws {
+    static func check(_ data: Data, limit: Int = 65536, response: Bool = false) throws {
         guard !data.isEmpty, data.count <= limit else { throw RuleError.tooLarge }
         guard !data.starts(with: [239,187,191]), String(data: data, encoding: .utf8) != nil else { throw invalid }
         var scanner = Self(bytes: Array(data))
+        scanner.response = response
         try scanner.value(depth: 0)
         scanner.white()
         guard scanner.position == data.count else { throw invalid }
@@ -111,7 +113,19 @@ struct RuleJSON {
                 guard take(44) else { throw Self.invalid }
             } while true
         case 34: _ = try string()
-        case 48...57:
+        case 110 where response:
+            for byte in "null".utf8 { guard take(byte) else { throw Self.invalid } }
+        case 45, 48...57:
+            if response {
+                let start = position
+                while position < bytes.count && ![9,10,13,32,44,93,125].contains(next) { position += 1 }
+                guard position - start <= 64 else { throw Self.invalid }
+                let token = String(decoding: bytes[start..<position], as: UTF8.self)
+                guard token.matchesRule(#"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"#),
+                      Double(token)?.isFinite == true else { throw Self.invalid }
+                return
+            }
+            guard next != 45 else { throw Self.invalid }
             let start = position
             if !take(48) { while (48...57).contains(next) { position += 1 } }
             guard position - start <= 10, Int32(String(decoding: bytes[start..<position], as: UTF8.self)) != nil else { throw Self.invalid }

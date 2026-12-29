@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 private let importableBookTypes: [UTType] = [
     .plainText, UTType(filenameExtension: "epub") ?? .data,
-    UTType(filenameExtension: "cbz") ?? .zip, .zip
+    UTType(filenameExtension: "cbz") ?? .zip, .zip, .folder
 ]
 
 struct LibraryView: View {
@@ -247,7 +247,7 @@ struct LibraryView: View {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(comics ? "翻开新故事" : shelfBooks.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
-                        Text(comics ? "导入 CBZ、ZIP 或图片 EPUB" : "从文件添加 TXT 或 EPUB").font(.caption)
+                        Text(comics ? "导入 CBZ、ZIP、图片文件夹或图片 EPUB" : "从文件添加 TXT 或 EPUB").font(.caption)
                         bannerAction("导入书籍")
                     }
                 }
@@ -660,7 +660,7 @@ struct GuideView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     RiverBanner { Text("阅读指南").readingTitle(26) }
-                    row("folder", "把书带进来", "点书架右上角的加号，可一次导入多本 TXT、EPUB 或 CBZ / ZIP 漫画。长按书封可以分类、换封面或导出。")
+                    row("folder", "把书带进来", "点书架右上角的加号，可一次导入多本 TXT、EPUB、图片文件夹或 CBZ / ZIP 漫画。长按书封可以分类、换封面或导出。")
                     row("hand.tap", "翻页与目录", "轻点屏幕中央呼出菜单。分页模式左右滑动或点两侧翻页。在排版中切换滚动模式。")
                     row("highlighter", "标记一句话", "长按正文，拖动选择范围，再选「记笔记」或「评论」。在目录中可查阅、回复和删除。")
                     row("arrow.down.circle", "边下边读", "在发现页搜书，选定书源和格式。首章下载后即可阅读。系统暂停后台任务时会保留进度。")
