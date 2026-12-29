@@ -35,6 +35,9 @@ enum EPUBParser {
         var pages = [Chapter]()
         var firstImage: String?
         var illustrated = 0, prose = 0, imageCount = 0
+        var imageBytes = 0
+        var textBytes = 0
+        guard spineIDs.count <= 50_000 else { throw LibraryError.invalidEPUB("目录条目过多") }
         for (index, id) in spineIDs.enumerated() {
             guard let item = manifest[id] else { continue }
             let itemPath = normalizedPath(basePath + item.href)
@@ -42,23 +45,38 @@ enum EPUBParser {
             if ComicParser.isImage(itemPath) && archive.contains(itemPath) {
                 images.append(itemPath)
             } else if item.mediaType.contains("html") || item.mediaType.contains("svg") {
+                textBytes += archive.size(of: itemPath)
+                guard textBytes <= 256 * 1024 * 1024 else { throw LibraryError.invalidEPUB("正文过大") }
                 guard let chapterData = try archive.data(for: itemPath), let html = decodeText(chapterData) else { continue }
-                for tag in captures(#"(<(?:img|(?:\w+:)?image|object)\b[^>]*>)"#, in: html) {
+                let tags = try NSRegularExpression(pattern: #"<(?:img|(?:\w+:)?image|object)\b[^>]*>"#, options: .caseInsensitive)
+                let marked = NSMutableString(string: html)
+                var positions = [NSRange]()
+                for match in tags.matches(in: html, range: NSRange(location: 0, length: marked.length)) {
+                    let tag = marked.substring(with: match.range)
                     guard let ref = ["src", "xlink:href", "href", "data"].compactMap({ attribute($0, in: tag) }).first,
                           !ref.contains(":"), !ref.hasPrefix("//"),
                           let raw = ref.components(separatedBy: CharacterSet(charactersIn: "?#")).first, !raw.isEmpty else { continue }
                     let decoded = raw.removingPercentEncoding ?? raw
                     let path = normalizedPath((decoded.hasPrefix("/") ? "" : parentPath(of: itemPath)) + decoded)
-                    if ComicParser.isImage(path), archive.contains(path) { images.append(path) }
+                    if ComicParser.isImage(path), archive.contains(path) {
+                        images.append(path)
+                        positions.append(match.range)
+                    }
                 }
-                var content = htmlToText(html)
+                for range in positions.reversed() { marked.replaceCharacters(in: range, with: "\n\u{fffc}\n") }
+                var content = htmlToText(marked as String)
                 if !content.isEmpty {
                     let heading = cleanMetadata(firstCapture(#"<title\b[^>]*>(.*?)</title>"#, in: html))
                         ?? firstHeading(in: html) ?? "第 \(index + 1) 章"
                     if content.hasPrefix(heading + "\n") {
                         content = String(content.dropFirst(heading.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                     }
-                    chapters.append(Chapter(title: heading, content: content))
+                    let plain = content.replacingOccurrences(of: "\u{fffc}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !plain.isEmpty || !images.isEmpty {
+                        chapters.append(Chapter(title: heading, content: content,
+                                                images: images.isEmpty ? nil : images.map { ChapterImage(path: $0) }))
+                    }
+                    content = plain
                     if content.utf16.count > 180 { prose += 1 }
                     if !content.isEmpty, content != heading, Int(content) == nil {
                         pages.append(Chapter(title: heading, content: "text:" + content))
@@ -69,12 +87,15 @@ enum EPUBParser {
             for path in images {
                 if firstImage == nil { firstImage = path }
                 imageCount += 1
+                try ComicLimits.add(archive.size(of: path), count: imageCount, total: &imageBytes)
                 pages.append(Chapter(title: "第 \(pages.count + 1) 页", content: "image:" + path))
             }
         }
         let imageLed = imageCount >= 2 && imageCount > prose * 3
             && (illustrated >= chapters.count || imageCount >= chapters.count * 2)
-        let comic = imageCount > 0 && (chapters.isEmpty || imageLed)
+        let onlyImages = !chapters.contains { !$0.content.replacingOccurrences(of: "\u{fffc}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let comic = imageCount > 0 && (onlyImages || (imageLed && !opf.contains("<dc:type>Text</dc:type>")))
         if comic { chapters = pages }
         guard !chapters.isEmpty else { throw LibraryError.invalidEPUB("没有找到可阅读的章节") }
 
@@ -91,7 +112,7 @@ enum EPUBParser {
             fileType: comic ? .comic : .epub,
             bookDescription: description,
             coverData: coverData,
-            chapters: chapters, originalData: comic ? data : nil
+            chapters: chapters, originalData: data, originalExtension: "epub"
         )
     }
 
@@ -213,6 +234,18 @@ enum EPUBParser {
     }
 }
 
+enum ComicLimits {
+    static let pages = 5_000
+    static let image = 40 * 1024 * 1024
+    static let archive = 2 * 1024 * 1024 * 1024
+    static func add(_ length: Int, count: Int, total: inout Int) throws {
+        guard count <= pages else { throw LibraryError.invalidEPUB("漫画超过 5000 页") }
+        guard (0...image).contains(length) else { throw LibraryError.invalidEPUB("单张图片超过 40 MiB") }
+        guard total <= archive - length else { throw LibraryError.invalidEPUB("图片总大小超过 2 GiB") }
+        total += length
+    }
+}
+
 enum ComicParser {
     private static let extensions = Set(["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif"])
 
@@ -228,6 +261,8 @@ enum ComicParser {
             return isImage(path)
         }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         guard !paths.isEmpty else { throw LibraryError.invalidEPUB("漫画压缩包中没有图片") }
+        var total = 0
+        for path in paths { try ComicLimits.add(archive.size(of: path), count: paths.count, total: &total) }
         let valid = paths.filter { path in
             guard let imageData = try? archive.data(for: path),
                   let source = CGImageSourceCreateWithData(imageData as CFData, nil),
@@ -246,17 +281,22 @@ enum ComicParser {
 
     static func pageImage(from data: Data, reference: String) -> CGImage? {
         guard reference.hasPrefix("image:"), let archive = try? ZIPArchive(data: data),
-              let bytes = try? archive.data(for: String(reference.dropFirst(6))),
-              let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+              let bytes = try? archive.data(for: String(reference.dropFirst(6))) else { return nil }
+        return thumbnail(bytes, pixels: 4096)
+    }
+
+    static func thumbnail(_ bytes: Data, pixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: 4096]
+                                        kCGImageSourceThumbnailMaxPixelSize: pixels]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
 
-private struct ZIPArchive {
+struct ZIPArchive {
     private struct Entry {
+        var checksum: UInt32
         var compressionMethod: UInt16
         var compressedSize: Int
         var uncompressedSize: Int
@@ -286,7 +326,11 @@ private struct ZIPArchive {
             guard cursor + recordLength <= data.count else { throw LibraryError.invalidEPUB("ZIP 条目越界") }
             let nameData = data.subdata(in: (cursor + 46)..<(cursor + 46 + nameLength))
             if let name = String(data: nameData, encoding: .utf8) {
+                guard parsed[name] == nil, !name.contains("\0"), Self.uint16(data, cursor + 8) & 1 == 0 else {
+                    throw LibraryError.invalidEPUB("ZIP 条目重复或已加密")
+                }
                 parsed[name] = Entry(
+                    checksum: Self.uint32(data, cursor + 16),
                     compressionMethod: Self.uint16(data, cursor + 10),
                     compressedSize: Int(Self.uint32(data, cursor + 20)),
                     uncompressedSize: Int(Self.uint32(data, cursor + 24)),
@@ -309,11 +353,14 @@ private struct ZIPArchive {
         let payloadStart = offset + 30 + nameLength + extraLength
         let payloadEnd = payloadStart + entry.compressedSize
         guard payloadStart >= 0, payloadEnd <= source.count else { throw LibraryError.invalidEPUB("ZIP 数据越界") }
-        guard entry.uncompressedSize <= 128 * 1024 * 1024 else { throw LibraryError.invalidEPUB("单个文件过大") }
+        guard max(entry.compressedSize, entry.uncompressedSize) <= 128 * 1024 * 1024 else { throw LibraryError.invalidEPUB("单个文件过大") }
         let compressed = source.subdata(in: payloadStart..<payloadEnd)
 
         switch entry.compressionMethod {
         case 0:
+            guard compressed.count == entry.uncompressedSize, CRC32.checksum(compressed) == entry.checksum else {
+                throw LibraryError.invalidEPUB("ZIP 条目校验失败")
+            }
             return compressed
         case 8:
             guard entry.uncompressedSize > 0 else { return Data() }
@@ -331,7 +378,7 @@ private struct ZIPArchive {
                     )
                 }
             }
-            guard decodedSize == entry.uncompressedSize else { throw LibraryError.invalidEPUB("不支持的压缩数据") }
+            guard decodedSize == entry.uncompressedSize, CRC32.checksum(output) == entry.checksum else { throw LibraryError.invalidEPUB("不支持的压缩数据") }
             output.count = decodedSize
             return output
         default:
@@ -339,6 +386,7 @@ private struct ZIPArchive {
         }
     }
 
+    func size(of path: String) -> Int { entries[path]?.uncompressedSize ?? 0 }
     func contains(_ path: String) -> Bool { entries[path] != nil }
     func paths() -> [String] { Array(entries.keys) }
 

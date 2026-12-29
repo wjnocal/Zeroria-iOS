@@ -20,6 +20,7 @@ enum BookImporter {
         default:
             throw LibraryError.unsupportedFile
         }
+        record.originalExtension = url.pathExtension.lowercased()
         record.originalData = data
         return record
     }

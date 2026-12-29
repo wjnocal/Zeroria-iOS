@@ -61,7 +61,7 @@ struct ContinuousReader: UIViewRepresentable {
         private func makeLeaf(_ index: Int, in scroll: UIScrollView) -> Leaf {
             let chapter = parent.book.chapters[index]
             let layout = ReadingLayout(chapter: chapter, notes: parent.book.notes.filter { $0.chapterIndex == index },
-                                       preferences: parent.preferences, size: parent.size)
+                                       preferences: parent.preferences, size: parent.size, original: parent.book.originalData)
             let view = UITextView(usingTextLayoutManager: false)
             view.accessibilityIdentifier = "chapter-\(index)"
             view.backgroundColor = .clear

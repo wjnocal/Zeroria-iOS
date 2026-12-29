@@ -24,10 +24,24 @@ enum LibrarySort: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// U+FFFC in the body holds one UTF-16 position. Imported files refer to their
+/// original archive, downloaded illustrations carry their own offline copy.
+struct ChapterImage: Codable, Hashable, Sendable {
+    var path: String?
+    var bytes: Data?
+
+    func data(in archive: ZIPArchive?) -> Data? {
+        if let bytes { return bytes }
+        guard let path, let archive, archive.size(of: path) <= ComicLimits.image else { return nil }
+        return try? archive.data(for: path)
+    }
+}
+
 struct Chapter: Identifiable, Codable, Hashable, Sendable {
     var id = UUID()
     var title: String
     var content: String
+    var images: [ChapterImage]?
 }
 
 struct Bookmark: Identifiable, Codable, Hashable, Sendable {
@@ -120,6 +134,11 @@ struct BookRecord: Identifiable, Codable, Hashable, Sendable {
     var expectedChapters: Int?
     var lastReadAt: Date?
     var originalData: Data?
+    var originalExtension: String?
+    var exportExtension: String {
+        if let ext = originalExtension, ["txt","epub","zip","cbz"].contains(ext) { return ext }
+        return fileType == .comic ? comicExtension : fileType == .epub ? "epub" : "txt"
+    }
 
     var comicExtension: String {
         originalData?.range(of: Data("META-INF/container.xml".utf8)) != nil ? "epub" : "cbz"
@@ -207,6 +226,15 @@ enum ReaderMode: String, Codable, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+enum ReaderColumns: String, Codable, Sendable, CaseIterable {
+    case automatic = "自动", one = "单栏", two = "双栏"
+
+    func count(width: CGFloat, mode: ReaderMode) -> Int {
+        guard mode == .paged, self != .one else { return 1 }
+        return width >= (self == .two ? 620 : 790) ? 2 : 1
+    }
+}
+
 struct ReaderPreferences: Codable, Hashable, Sendable {
     var textSize: Double = 19
     var lineSpacing: Double = 10
@@ -217,6 +245,12 @@ struct ReaderPreferences: Codable, Hashable, Sendable {
     var font: ReaderFont = .serif
     var mode: ReaderMode = .paged
     var simulatedTurn: Bool?
+    var columns: ReaderColumns?
+
+    func readingWidth(_ available: CGFloat) -> CGFloat {
+        let width = max(60, available - pageMargin * 2)
+        return min(width, (columns ?? .automatic).count(width: width, mode: mode) == 2 ? 1_550 : 760)
+    }
 }
 
 struct LibraryArchive: Codable, Sendable {
@@ -229,6 +263,7 @@ struct LibraryArchive: Codable, Sendable {
     var dailyGoalMinutes = 30
     var webDAV: WebDAVConfiguration?
     var syncMetadata: SyncMetadata?
+    var comicFolders: [SyncFolder]?
 }
 
 struct SyncMetadata: Codable, Sendable {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct FolderManager: View {
+    var comics = false
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var oldName: String?
@@ -14,18 +15,18 @@ struct FolderManager: View {
         NavigationStack {
             List {
                 Button("新建分类", systemImage: "folder.badge.plus") { oldName = nil; name = ""; editing = true }
-                ForEach(library.categories.filter { $0 != "未分类" }, id: \.self) { folder in
-                    let pinned = library.archive.syncMetadata?.folders.first { $0.name == folder }?.pinnedAt != nil
+                ForEach(library.categories(comics: comics).filter { $0 != "未分类" }, id: \.self) { folder in
+                    let pinned = library.folders(comics: comics).first { $0.name == folder }?.pinnedAt != nil
                     Menu {
                         Button("添加书籍", systemImage: "plus") { selection = []; target = folder }
                         Button("重命名", systemImage: "pencil") { oldName = folder; name = folder; editing = true }
-                        Button(pinned ? "取消置顶" : "置顶", systemImage: "pin") { library.editFolder(folder, name: folder, pin: !pinned) }
+                        Button(pinned ? "取消置顶" : "置顶", systemImage: "pin") { library.editFolder(folder, name: folder, pin: !pinned, comics: comics) }
                         Button("解散分类", role: .destructive) { removing = folder }
                     } label: {
                         HStack {
                             Label(folder, systemImage: pinned ? "pin.fill" : "folder")
                             Spacer()
-                            Text("\(library.books.filter { $0.category == folder }.count) 本").foregroundStyle(.secondary)
+                            Text("\(library.books.filter { ($0.fileType == .comic) == comics && $0.category == folder }.count) 本").foregroundStyle(.secondary)
                             Image(systemName: "ellipsis.circle")
                         }
                     }
@@ -35,18 +36,18 @@ struct FolderManager: View {
             .toolbar { Button("完成") { dismiss() } }
             .alert(oldName == nil ? "新建分类" : "重命名", isPresented: $editing) {
                 TextField("分类名称", text: $name)
-                Button("保存") { library.editFolder(oldName, name: name) }
+                Button("保存") { library.editFolder(oldName, name: name, comics: comics) }
                 Button("取消",role:.cancel) {}
             }
             .alert("解散分类？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { value in
-                Button("解散", role: .destructive) { library.dissolveFolder(value) }
+                Button("解散", role: .destructive) { library.dissolveFolder(value, comics: comics) }
                 Button("取消",role:.cancel) {}
             } message: { _ in Text("书籍将移回未分类，阅读记录和批注会保留。") }
             .alert("无法保存", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
                 Button("好") {}
             } message: { Text(library.errorMessage ?? "") }
             .navigationDestination(isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } })) {
-                List(library.books.filter { $0.category != target }) { book in
+                List(library.books.filter { ($0.fileType == .comic) == comics && $0.category != target }) { book in
                     Button {
                         if !selection.insert(book.id).inserted { selection.remove(book.id) }
                     } label: {

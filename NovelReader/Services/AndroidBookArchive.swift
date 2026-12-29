@@ -266,14 +266,18 @@ private struct ReadableZIP {
     }
 }
 
-private enum CRC32 {
+enum CRC32 {
+    private static let table = (0..<256).map { i in
+        var value = UInt32(i)
+        for _ in 0..<8 { value = (value >> 1) ^ (value & 1 == 1 ? 0xEDB88320 : 0) }
+        return value
+    }
     static func checksum(_ data: Data) -> UInt32 {
-        var crc = UInt32.max
-        for byte in data {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 { crc = (crc >> 1) ^ (crc & 1 == 1 ? 0xEDB88320 : 0) }
+        data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var crc = UInt32.max
+            for byte in buffer { crc = table[Int((crc ^ UInt32(byte)) & 255)] ^ (crc >> 8) }
+            return crc ^ UInt32.max
         }
-        return crc ^ UInt32.max
     }
 }
 

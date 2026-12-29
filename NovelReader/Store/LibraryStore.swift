@@ -153,6 +153,7 @@ final class LibraryStore: ObservableObject {
             copy.author = new.author
             copy.coverData = new.coverData ?? old.coverData
             copy.originalData = new.originalData
+            copy.originalExtension = new.originalExtension
             copy.fileType = new.fileType
             copy.chapterSplitMode = new.chapterSplitMode
             copy.bookDescription = new.bookDescription
@@ -193,7 +194,7 @@ final class LibraryStore: ObservableObject {
 
     func addDownloadedBook(_ book: BookRecord) throws {
         guard !archive.books.contains(where: {
-            $0.title.localizedCaseInsensitiveCompare(book.title) == .orderedSame
+            ($0.fileType == .comic) == (book.fileType == .comic) && $0.title.localizedCaseInsensitiveCompare(book.title) == .orderedSame
         }) else {
             throw LibraryError.duplicateBook(book.title)
         }
@@ -276,9 +277,15 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    var categories: [String] {
-        let folders = archive.syncMetadata?.folders ?? []
-        let names = Set(books.map(\.category) + folders.map(\.name)).subtracting(["全部","在读","已读完",""])
+    var categories: [String] { categories(comics: false) }
+
+    func folders(comics: Bool) -> [SyncFolder] {
+        (comics ? archive.comicFolders : archive.syncMetadata?.folders) ?? []
+    }
+
+    func categories(comics: Bool) -> [String] {
+        let folders = folders(comics: comics)
+        let names = Set(books.filter { ($0.fileType == .comic) == comics }.map(\.category) + folders.map(\.name)).subtracting(["全部","在读","已读完",""])
         return names.sorted { a,b in
             let x = folders.first { $0.name == a }?.pinnedAt
             let y = folders.first { $0.name == b }?.pinnedAt
@@ -287,31 +294,34 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func editFolder(_ old: String? = nil, name: String, pin: Bool? = nil) {
+    func editFolder(_ old: String? = nil, name: String, pin: Bool? = nil, comics: Bool = false) {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !["全部","在读","已读完","未分类"].contains(value),
-              old == value || !categories.contains(value) else { errorMessage = "请使用未占用的分类名称"; return }
+              old == value || !categories(comics: comics).contains(value) else { errorMessage = "请使用未占用的分类名称"; return }
         var meta = archive.syncMetadata ?? SyncMetadata()
-        let existing = meta.folders.first { $0.name == old }
+        var group = folders(comics: comics)
+        let existing = group.first { $0.name == old }
         var folder = existing ?? SyncFolder(syncID: UUID().uuidString.lowercased(), name: value, updatedAt: Date())
         folder.name = value
         folder.updatedAt = Date()
         if let pin { folder.pinnedAt = pin ? Date() : nil }
-        meta.folders.removeAll { $0.syncID == folder.syncID }
-        meta.folders.append(folder)
-        archive.syncMetadata = meta
+        group.removeAll { $0.syncID == folder.syncID }
+        group.append(folder)
+        if comics { archive.comicFolders = group }
+        else { meta.folders = group; archive.syncMetadata = meta }
         if let old, old != value {
-            for book in books where book.category == old { updateBook(id: book.id) { $0.category = value } }
+            for book in books where (book.fileType == .comic) == comics && book.category == old { updateBook(id: book.id) { $0.category = value } }
         }
     }
 
-    func dissolveFolder(_ name: String) {
+    func dissolveFolder(_ name: String, comics: Bool = false) {
         guard name != "未分类" else { return }
-        if let folder = archive.syncMetadata?.folders.first(where: { $0.name == name }) {
+        if comics { archive.comicFolders?.removeAll { $0.name == name } }
+        else if let folder = archive.syncMetadata?.folders.first(where: { $0.name == name }) {
             archive.syncMetadata?.folders.removeAll { $0.syncID == folder.syncID }
             addTombstone(type: "folder", syncID: folder.syncID)
         }
-        for book in books where book.category == name { updateBook(id: book.id) { $0.category = "未分类" } }
+        for book in books where (book.fileType == .comic) == comics && book.category == name { updateBook(id: book.id) { $0.category = "未分类" } }
     }
 
     func toggleFinished(id: UUID) {

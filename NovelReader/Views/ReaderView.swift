@@ -50,7 +50,7 @@ struct ReaderView: View {
 
     private var textReaderBody: some View {
         GeometryReader { geo in
-            let size = CGSize(width: max(60, geo.size.width - p.pageMargin * 2), height: max(90, geo.size.height - 82))
+            let size = CGSize(width: p.readingWidth(geo.size.width), height: max(90, geo.size.height - 82))
             ZStack {
                 p.theme.background.ignoresSafeArea()
                 if let book, book.chapters.indices.contains(chapter) {
@@ -87,7 +87,12 @@ struct ReaderView: View {
                             }.disabled(chapter == 0).accessibilityLabel("上一章")
                             Text("\(chapter + 1) / \(book.expectedChapters ?? book.chapters.count) 章").lineLimit(1)
                             Spacer()
-                            if p.mode == .paged { Text("\(page + 1) / \(layout?.ranges.count ?? 1) 页").monospacedDigit() }
+                            if p.mode == .paged, let layout {
+                                let start = layout.spread(at: offset) + 1
+                                let end = min(start + layout.columns - 1, layout.ranges.count)
+                                Text(start == end ? "\(start) / \(layout.ranges.count) 页" : "\(start)–\(end) / \(layout.ranges.count) 页")
+                                    .monospacedDigit().accessibilityIdentifier("reader.page")
+                            }
                             Button { tap(1) } label: {
                                 Image(systemName: "chevron.right").frame(width: 32, height: 44)
                             }.accessibilityLabel("下一章")
@@ -97,7 +102,7 @@ struct ReaderView: View {
                     .font(.caption).foregroundStyle(p.theme.foreground)
                     .task(id: LayoutKey(id: current.id, size: size, settings: p, notes: notes)) {
                         guard !Task.isCancelled, p.mode == .paged else { layout = nil; return }
-                        let updated = ReadingLayout(chapter: current, notes: notes, preferences: p, size: size)
+                        let updated = ReadingLayout(chapter: current, notes: notes, preferences: p, size: size, original: book.originalData)
                         if book.currentPageStartOffset == nil && initial && chapter == book.currentChapterIndex && p.mode == .paged && updated.ranges.indices.contains(book.currentPageIndex) {
                             offset = updated.offset(book.currentPageIndex)
                         }
@@ -231,7 +236,7 @@ struct ReaderView: View {
             .padding(19).crystal(RoundedRectangle(cornerRadius: 28))
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .padding(.horizontal, 14).padding(.vertical, 5)
+        .frame(maxWidth: 760).padding(.horizontal, 14).padding(.vertical, 5)
         .foregroundStyle(.primary)
     }
 
@@ -441,6 +446,10 @@ struct ReaderSettingsSheet: View {
                     }
                     .pickerStyle(.segmented)
                     if preferences.mode == .paged {
+                        Picker("宽屏排版", selection: Binding(get: { preferences.columns ?? .automatic }, set: { preferences.columns = $0 })) {
+                            ForEach(ReaderColumns.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Text("空间不足时暂用单栏，展开窗口后恢复原来的选择。").font(.caption).foregroundStyle(.secondary)
                         Picker("翻页效果", selection: Binding(get: { preferences.simulatedTurn ?? false }, set: { preferences.simulatedTurn = $0 })) {
                             Text("平移").tag(false)
                             Text("仿真卷页").tag(true)

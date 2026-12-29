@@ -77,7 +77,15 @@ struct ContentView: View {
         .onOpenURL { url in
             guard url.isFileURL else { return }
             tab = 0
-            Task { await library.importBooks(from: [url]) }
+            Task {
+                let first = library.books.first?.id
+                await library.importBooks(from: [url])
+                if let book = library.books.first, book.id != first {
+                    let comic = book.fileType == .comic
+                    UserDefaults.standard.set(comic, forKey: "library.comics")
+                    UserDefaults.standard.set("全部", forKey: comic ? "library.comic.filter" : "library.novel.filter")
+                }
+            }
         }
     }
 }

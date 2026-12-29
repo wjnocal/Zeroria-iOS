@@ -10,14 +10,31 @@ private let importableBookTypes: [UTType] = [
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @AppStorage("library.listMode") private var listMode = false
-    @AppStorage("library.sort") private var sortRaw = LibrarySort.recent.rawValue
+    @AppStorage("library.comics") private var comics = false
+    @AppStorage("library.listMode") private var novelList = false
+    @AppStorage("library.comicList") private var comicList = false
+    @AppStorage("library.sort") private var novelSort = LibrarySort.recent.rawValue
+    @AppStorage("library.comicSort") private var comicSort = LibrarySort.recent.rawValue
+    @AppStorage("library.novel.filter") private var novelFilter = "全部"
+    @AppStorage("library.comic.filter") private var comicFilter = "全部"
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var shelfWidth: CGFloat = 380
+    private var listMode: Bool { comics ? comicList : novelList }
+    private var sortRaw: String { comics ? comicSort : novelSort }
+    private var shelfBooks: [BookRecord] { library.books.filter { ($0.fileType == .comic) == comics } }
+    private var filter: String {
+        get { comics ? comicFilter : novelFilter }
+        nonmutating set { if comics { comicFilter = newValue } else { novelFilter = newValue } }
+    }
+    private var gridCount: Int {
+        if listMode || typeSize.isAccessibilitySize { return 1 }
+        return min(8, max(shelfWidth < 335 ? 2 : 3, Int((shelfWidth - 23) / 143)))
+    }
     @AppStorage("guide.done") private var hideGuide = false
     @AppStorage("shelf.wallpaper") private var wallpaper = Data()
     @AppStorage("shelf.opacity") private var opacity = 0.2
     @Namespace private var zoom
     @State private var query = ""
-    @State private var filter = "全部"
     @State private var searching = false
     @State private var importing = false
     @State private var managing = false
@@ -40,10 +57,10 @@ struct LibraryView: View {
     var discover: () -> Void
     private var categories: [String] {
         let base = ["全部", "在读", "已读完"]
-        return base + library.categories
+        return base + library.categories(comics: comics)
     }
     private var visible: [BookRecord] {
-        library.books.filter { book in
+        shelfBooks.filter { book in
             (query.isEmpty || book.title.localizedCaseInsensitiveContains(query) || book.author.localizedCaseInsensitiveContains(query))
             && (filter == "全部" || filter == "在读" && book.finishedAt == nil || filter == "已读完" && book.finishedAt != nil || book.category == filter)
         }.sorted { a, b in
@@ -56,7 +73,7 @@ struct LibraryView: View {
         }
     }
     private var featured: BookRecord? {
-        let options = library.books.filter { $0.finishedAt == nil }
+        let options = shelfBooks.filter { $0.finishedAt == nil }
         return options.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
     }
 
@@ -64,6 +81,7 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
+                if !managing { shelfPicker }
                 if searching {
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -74,14 +92,21 @@ struct LibraryView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 if !managing && !searching { banner }
-                if library.books.isEmpty {
-                    classics
+                if shelfBooks.isEmpty {
+                    if comics {
+                        ContentUnavailableView("还没有漫画", systemImage: "rectangle.stack",
+                                               description: Text("从文件导入漫画，或收藏在线作品。"))
+                    } else { classics }
                 } else {
                     collection
                 }
-                if !hideGuide && !managing && !searching { checklist }
+                if !comics && !hideGuide && !managing && !searching { checklist }
             }
-            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 32)
+            .padding(.horizontal, 20).frame(maxWidth: 1280).padding(.top, 12).padding(.bottom, 32)
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { shelfWidth = min(1280, $0) }
+        .onAppear {
+            if !categories.contains(filter) { filter = "全部" }
         }
         .scrollDismissesKeyboard(.interactively)
         .background {
@@ -98,11 +123,18 @@ struct LibraryView: View {
             do {
                 let urls = try result.get()
                 filter = "全部"
-                Task { await library.importBooks(from: urls) }
+                Task {
+                    let first = library.books.first?.id
+                    await library.importBooks(from: urls)
+                    if let inserted = library.books.first, inserted.id != first {
+                        comics = inserted.fileType == .comic
+                        filter = "全部"
+                    }
+                }
             } catch { library.errorMessage = error.localizedDescription }
         }
         .sheet(item: $detail) { BookDetailSheet(bookID: $0.id) }
-        .sheet(isPresented: $folders, onDismiss: { if !categories.contains(filter) { filter = "全部" } }) { FolderManager() }
+        .sheet(isPresented: $folders, onDismiss: { if !categories.contains(filter) { filter = "全部" } }) { FolderManager(comics: comics) }
         .sheet(isPresented: $imports) { ImportHistory() }
         .sheet(isPresented: $showGuide) { GuideView() }
         .readerPresentation($reading, closeParent: false) { route in
@@ -135,6 +167,39 @@ struct LibraryView: View {
         }
     }
 
+    private var shelfPicker: some View {
+        HStack(spacing: 4) {
+            ForEach([false, true], id: \.self) { value in
+                Button {
+                    guard value != comics else { return }
+                    withAnimation(reduced ? nil : .snappy(duration: 0.28)) {
+                        comics = value
+                        query = ""
+                        searching = false
+                        if !categories.contains(filter) { filter = "全部" }
+                    }
+                } label: {
+                    Label(value ? "漫画" : "小说", systemImage: value ? "rectangle.stack" : "book")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(value == comics ? Color.pine : .secondary)
+                        .frame(minWidth: 90, minHeight: 40)
+                        .background {
+                            if value == comics {
+                                Capsule().fill(.background).shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+                                    .matchedGeometryEffect(id: "shelf-indicator", in: zoom)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(value ? "shelf.comic" : "shelf.novel")
+                .accessibilityAddTraits(value == comics ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(3).fixedSize(horizontal: true, vertical: false)
+        .background(Color.secondary.opacity(0.10), in: Capsule())
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             Text(managing ? "已选 \(selected.count) 本" : "我的书架").readingTitle(31)
@@ -144,7 +209,7 @@ struct LibraryView: View {
                 Button("全选") { selected = Set(visible.map(\.id)) }
                 Button("完成") { endSelection() }
             } else {
-                if !library.books.isEmpty {
+                if !shelfBooks.isEmpty {
                     RoundAction("搜索书架", "magnifyingglass") {
                         withAnimation(.snappy) { searching.toggle(); query = "" }
                         focused = searching
@@ -181,8 +246,8 @@ struct LibraryView: View {
             Button { importing = true } label: {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(library.books.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
-                        Text("从文件添加 TXT、EPUB 或 CBZ / ZIP 漫画").font(.caption)
+                        Text(comics ? "翻开新故事" : shelfBooks.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
+                        Text(comics ? "导入 CBZ、ZIP 或图片 EPUB" : "从文件添加 TXT 或 EPUB").font(.caption)
                         bannerAction("导入书籍")
                     }
                 }
@@ -238,11 +303,11 @@ struct LibraryView: View {
                     }
                 }
                 Menu {
-                    Picker("排序", selection: $sortRaw) {
+                    Picker("排序", selection: comics ? $comicSort : $novelSort) {
                         ForEach(LibrarySort.allCases) { Text($0.rawValue).tag($0.rawValue) }
                     }
                     Button(listMode ? "切换网格" : "切换列表", systemImage: listMode ? "square.grid.2x2" : "list.bullet") {
-                        withAnimation(.snappy) { listMode.toggle() }
+                        withAnimation(reduced ? nil : .snappy) { if comics { comicList.toggle() } else { novelList.toggle() } }
                     }
                     Button("管理分类", systemImage: "folder") { folders = true }
                     Button("批量管理", systemImage: "checkmark.circle") { managing = true }
@@ -254,7 +319,7 @@ struct LibraryView: View {
             if books.isEmpty {
                 ContentUnavailableView("没有匹配的书", systemImage: "books.vertical")
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 17), count: listMode ? 1 : 3),
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 17), count: gridCount),
                           alignment: .leading, spacing: 22) {
                     ForEach(books) { book in
                         Button {
@@ -263,7 +328,7 @@ struct LibraryView: View {
                             } else { reading = readerRoute(id: book.id.uuidString, book: book.id) }
                         } label: {
                             Group {
-                                if listMode { BookListRow(book: book) } else { gridItem(book) }
+                                if listMode || typeSize.isAccessibilitySize { BookListRow(book: book) } else { gridItem(book) }
                             }
                             .overlay(alignment: .topTrailing) {
                                 if managing {
@@ -301,7 +366,7 @@ struct LibraryView: View {
         HStack {
             Menu("分类") {
                 Button("新建分类") { category = ""; editingCategory = true }
-                ForEach(["未分类"] + library.categories.filter { $0 != "未分类" }, id: \.self) { name in
+                ForEach(["未分类"] + library.categories(comics: comics).filter { $0 != "未分类" }, id: \.self) { name in
                     Button(name) { move(name) }
                 }
             }
@@ -466,7 +531,7 @@ private struct BookDetailSheet: View {
                         }
                     }
                     Section("导出") {
-                        ForEach(BookExport.allCases.filter { book.fileType == .comic ? ($0 == .comic || $0 == .md) : $0 != .comic }) { format in
+                        ForEach(BookExport.formats(for: book)) { format in
                             Button(format.label, systemImage: "square.and.arrow.up") {
                                 exporting = true
                                 Task {

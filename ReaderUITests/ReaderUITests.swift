@@ -4,7 +4,7 @@ final class ReaderUITests: XCTestCase {
     let app = XCUIApplication()
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchArguments = ["-ReaderUITest", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launchArguments = ["-ReaderUITest", "-library.comics", name.contains("testComic") ? "YES" : "NO", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
         if name.contains("testRelease") { app.launchArguments.append("-ReleaseFixture") }
         if name.contains("testComic") { app.launchArguments.append("-ComicFixture") }
         if name.contains("testAcrossChapters") { app.launchArguments.append("-LongScrollFixture") }

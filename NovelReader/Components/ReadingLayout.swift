@@ -19,11 +19,24 @@ final class ReadingLayout {
     let scroll: Bool
     let size: CGSize
     let chapterID: UUID
+    let columns: Int
+    let columnWidth: CGFloat
+    let gutter: CGFloat
 
-    init(chapter: Chapter, notes: [ReadingNote], preferences p: ReaderPreferences, size: CGSize) {
+    func spread(at offset: Int) -> Int {
+        let index = page(at: offset)
+        return index - index % columns
+    }
+
+    func selectionBase(_ index: Int) -> Int { ranges[index].location - prefix }
+
+    init(chapter: Chapter, notes: [ReadingNote], preferences p: ReaderPreferences, size: CGSize, original: Data? = nil) {
         chapterID = chapter.id
         self.size = size
         scroll = p.mode == .scroll
+        columns = (p.columns ?? .automatic).count(width: size.width, mode: p.mode)
+        gutter = columns == 2 ? 36 : 0
+        columnWidth = max(1, (size.width - gutter) / CGFloat(columns))
         let font = UIFont.systemFont(ofSize: p.textSize)
         let descriptor = font.fontDescriptor.withDesign(p.font == .serif ? .serif : p.font == .rounded ? .rounded : .default)
         let body = UIFont(descriptor: descriptor ?? font.fontDescriptor, size: p.textSize)
@@ -45,6 +58,23 @@ final class ReadingLayout {
         output.append(NSAttributedString(string: chapter.content, attributes: [
             .font: body, .foregroundColor: foreground, .paragraphStyle: style
         ]))
+        if let images = chapter.images, !images.isEmpty {
+            let archive = original.flatMap { try? ZIPArchive(data: $0) }
+            let raw = output.string as NSString
+            var cursor = prefix
+            for item in images {
+                let mark = raw.range(of: "\u{fffc}", range: NSRange(location: cursor, length: raw.length - cursor))
+                guard mark.location != NSNotFound else { break }
+                cursor = NSMaxRange(mark)
+                guard let bytes = item.data(in: archive), let thumbnail = ComicParser.thumbnail(bytes, pixels: 1600) else { continue }
+                let attachment = NSTextAttachment()
+                attachment.image = UIImage(cgImage: thumbnail)
+                let w = CGFloat(thumbnail.width), h = CGFloat(thumbnail.height)
+                let ratio = min(1, max(1, columnWidth - style.firstLineHeadIndent) / w, max(1, size.height - p.paragraphSpacing - 36) / h)
+                attachment.bounds = CGRect(x: 0, y: 0, width: w * ratio, height: h * ratio)
+                output.addAttribute(.attachment, value: attachment, range: mark)
+            }
+        }
         if embedded {
             output.addAttributes([.font: UIFont.boldSystemFont(ofSize: p.textSize + 7), .paragraphStyle: heading],
                                  range: NSRange(location: 0, length: chapter.title.utf16.count))
@@ -82,13 +112,13 @@ final class ReadingLayout {
         // the boundaries of a previous pass after the text has reflowed.
         let storage = NSTextStorage()
         let manager = NSLayoutManager()
-        let box = NSTextContainer(size: CGSize(width: size.width, height: size.height + 2 * body.lineHeight))
+        let box = NSTextContainer(size: CGSize(width: columnWidth, height: size.height + 2 * body.lineHeight))
         box.lineFragmentPadding = 0
         manager.addTextContainer(box)
         storage.addLayoutManager(manager)
         let source = output.string as NSString
         var start = 0, pages = [NSRange]()
-        let width = max(1, size.width)
+        let width = columnWidth
         let height = max(1, size.height)
         let estimate = max(256, Int(width * height / max(1, p.textSize * p.textSize) * 2))
         while start < output.length {
@@ -111,12 +141,22 @@ final class ReadingLayout {
             // A trailing paragraph separator can add a final text insertion line.
             // Check that the standalone UITextView fits before committing the cut.
             while let count = lines.last, lines.count > 1 {
-                let probe = UITextView(usingTextLayoutManager: false)
-                probe.textContainerInset = .zero
-                probe.textContainer.lineFragmentPadding = 0
-                probe.attributedText = Self.segment(output, NSRange(location: start, length: count), prefix)
-                let measured = probe.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-                if measured.height <= height + 0.5 { break }
+                let candidate = Self.segment(output, NSRange(location: start, length: count), prefix)
+                // TextKit's insertion line changes when a detached view is given its
+                // final bounds. Both measurements must fit after a window resize.
+                func measured(_ framed: Bool) -> CGFloat {
+                    let probe = UITextView(usingTextLayoutManager: false)
+                    if framed {
+                        probe.frame = CGRect(x: 0, y: 0, width: width, height: height)
+                        probe.isScrollEnabled = false
+                        probe.isEditable = false
+                    }
+                    probe.textContainerInset = .zero
+                    probe.textContainer.lineFragmentPadding = 0
+                    probe.attributedText = candidate
+                    return probe.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+                }
+                if measured(false) <= height + 0.5 && measured(true) <= height + 0.5 { break }
                 lines.removeLast()
             }
             let count = lines.last ?? source.rangeOfComposedCharacterSequence(at: start).length
@@ -127,7 +167,7 @@ final class ReadingLayout {
     }
 
     func page(at offset: Int) -> Int {
-        offset <= 0 ? 0 : ranges.lastIndex { $0.location <= offset + prefix } ?? 0
+        offset <= 0 ? 0 : ranges.lastIndex { $0.location - prefix <= offset } ?? 0
     }
 
     func offset(_ page: Int) -> Int { max(0, ranges[page].location - prefix) }
@@ -187,18 +227,21 @@ struct ReadingSurface: UIViewControllerRepresentable {
         var parent: ReadingSurface
         weak var pager: UIPageViewController?
         var turning = false
+        var pendingInstall = false
         init(_ parent: ReadingSurface) { self.parent = parent }
 
         func install(_ pager: UIPageViewController) {
             self.pager = pager
-            guard !turning else { return }
-            let page = parent.layout.page(at: parent.offset)
+            guard !turning else { pendingInstall = true; return }
+            pendingInstall = false
+            let page = parent.layout.spread(at: parent.offset)
             guard let vc = makePage(page) else { return }
             pager.setViewControllers([vc], direction: .forward, animated: false)
             // The edge tap recognizer below owns taps. Keep the native pan and curl recognizers.
             for case let tap as UITapGestureRecognizer in pager.gestureRecognizers { tap.isEnabled = false }
             if parent.layout.scroll && (parent.offset > 0 || parent.savedScrollY > 0) {
-                let location = min(vc.text.attributedText.length - 1, parent.offset + parent.layout.prefix)
+                guard vc.text.attributedText.length > 0 else { return }
+                let location = max(0, min(vc.text.attributedText.length - 1, parent.offset + parent.layout.prefix))
                 vc.text.layoutManager.ensureLayout(for: vc.text.textContainer)
                 let glyph = vc.text.layoutManager.glyphIndexForCharacter(at: location)
                 let y = parent.savedScrollY > 0 ? CGFloat(parent.savedScrollY) / UIScreen.main.scale : vc.text.layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
@@ -213,9 +256,30 @@ struct ReadingSurface: UIViewControllerRepresentable {
             let vc = Leaf()
             vc.index = index
             vc.layout = layout
-            let text = vc.text
-            text.frame = CGRect(origin: .zero, size: layout.size)
-            text.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            let container = UIStackView(frame: CGRect(origin: .zero, size: layout.size))
+            container.spacing = layout.gutter
+            container.axis = .horizontal
+            container.distribution = .fillEqually
+            container.semanticContentAttribute = .forceLeftToRight
+            container.backgroundColor = UIColor(parent.background)
+            for column in 0..<layout.columns {
+                let n = index + column
+                let text = column == 0 ? vc.text : UITextView(usingTextLayoutManager: false)
+                configure(text, index: n, layout: layout)
+                container.addArrangedSubview(text)
+            }
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            container.addGestureRecognizer(tap)
+            vc.view = container
+            return vc
+        }
+
+        private func configure(_ text: UITextView, index: Int, layout: ReadingLayout) {
+            text.frame = CGRect(x: 0, y: 0, width: layout.columnWidth, height: layout.size.height)
+            text.tag = index
+            text.accessibilityIdentifier = index % layout.columns == 0 ? "reader.left" : "reader.right"
             text.backgroundColor = UIColor(parent.background)
             text.isEditable = false
             text.isSelectable = true
@@ -225,34 +289,35 @@ struct ReadingSurface: UIViewControllerRepresentable {
             text.textContainerInset = .zero
             text.textContainer.lineFragmentPadding = 0
             text.contentInsetAdjustmentBehavior = .never
+            guard layout.ranges.indices.contains(index) else {
+                text.isSelectable = false
+                text.isAccessibilityElement = false
+                return
+            }
             text.attributedText = layout.text(index)
             text.delegate = self
-            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
-            tap.cancelsTouchesInView = false
-            tap.delegate = self
-            text.addGestureRecognizer(tap)
-            vc.view = text
-            return vc
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 
         @objc func tapped(_ sender: UITapGestureRecognizer) {
-            guard let text = sender.view as? UITextView, text.selectedRange.length == 0,
+            guard let text = sender.view as? UIStackView,
+                  !text.arrangedSubviews.contains(where: { (($0 as? UITextView)?.selectedRange.length ?? 0) > 0 }),
                   let pager, let current = pager.viewControllers?.first as? Leaf, !turning else { return }
             let ratio = sender.location(in: text).x / max(1, text.bounds.width)
             let step = parent.layout.scroll ? 0 : ratio < 0.30 ? -1 : ratio > 0.70 ? 1 : 0
-            guard step != 0, let next = makePage(current.index + step) else { parent.action(step); return }
+            guard step != 0, let next = makePage(current.index + step * current.layout.columns) else { parent.action(step); return }
             turning = true
             pager.setViewControllers([next], direction: step == 1 ? .forward : .reverse,
-                                     animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] _ in
-                self?.finish(pager)
+                                     animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] completed in
+                self?.finish(pager, completed: completed)
             }
         }
 
         func textView(_ text: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard let page = pager?.viewControllers?.first as? Leaf, range.length > 0 else { return nil }
-            let base = page.layout.ranges[page.index].location - page.layout.prefix
+            guard page.layout.ranges.indices.contains(text.tag), text.isDescendant(of: page.view) else { return nil }
+            let base = page.layout.selectionBase(text.tag)
             return ReadingMenu.make(text, range: range, base: base, suggested: suggestedActions) { [weak self] in
                 self?.parent.select($0)
             }
@@ -268,22 +333,23 @@ struct ReadingSurface: UIViewControllerRepresentable {
 
         func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
             guard let page = viewController as? Leaf else { return nil }
-            return makePage(page.index - 1)
+            return makePage(page.index - page.layout.columns)
         }
 
         func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
             guard let page = viewController as? Leaf else { return nil }
-            return makePage(page.index + 1)
+            return makePage(page.index + page.layout.columns)
         }
 
         func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) { turning = true }
         func pageViewController(_ controller: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-            finish(controller)
+            finish(controller, completed: completed)
         }
 
-        private func finish(_ pager: UIPageViewController) {
+        private func finish(_ pager: UIPageViewController, completed: Bool) {
             turning = false
-            guard let page = pager.viewControllers?.first as? Leaf, page.layout === parent.layout else { install(pager); return }
+            guard !pendingInstall, let page = pager.viewControllers?.first as? Leaf, page.layout === parent.layout else { install(pager); return }
+            guard completed else { return }
             parent.changed(parent.layout.offset(page.index))
         }
     }

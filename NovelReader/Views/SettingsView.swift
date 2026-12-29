@@ -83,6 +83,8 @@ struct SettingsView: View {
                             library.errorMessage = error.localizedDescription
                         }
                     }
+                    Text("JSON 包含本地书架、已保存的原件、阅读进度、书签批注、足迹和排版。站点登录、WebDAV 连接、下载任务和离线图缓存不在备份中。重要原件请另存一份。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button("从备份恢复", systemImage: "arrow.clockwise.icloud") { showingImporter = true }
                     NavigationLink {
                         WebDAVSettingsView()
