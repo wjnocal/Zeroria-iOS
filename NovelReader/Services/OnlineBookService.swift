@@ -7,10 +7,13 @@ struct OnlineSearchUpdate: Sendable {
     var total: Int
     var matches: [OnlineBookResult] = []
     var failed = false
+    var sourceID = ""
+    var failure: String?
 }
 
 final class OnlineBookService: @unchecked Sendable {
     private static let userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
+    private let searchCache = NovelSearchCache()
     private let parser: HTMLDOMParser
     private let session: URLSession
     private let fanqie: FanqieNativeService
@@ -36,24 +39,36 @@ final class OnlineBookService: @unchecked Sendable {
         guard !keyword.isEmpty else { throw OnlineBookError.emptySearch }
         let selected = sources.filter { $0.isSearchable && (sourceIDs.isEmpty || sourceIDs.contains($0.id)) }
         var results: [OnlineBookResult] = []
-        try await withThrowingTaskGroup(of: (String, [OnlineBookResult]?).self) { group in
+        try await withThrowingTaskGroup(of: (OnlineBookSource, [OnlineBookResult], String?).self) { group in
             var next = selected.makeIterator()
             func submit() {
                 guard let source = next.next() else { return }
                 group.addTask { [self] in
                     try Task.checkCancellation()
-                    return (source.name, try? await search(source: source, keyword: keyword))
+                    let identity = source.id == "fanqie" ? await FanqieWebSession.shared.searchIdentity() : "public"
+                    let key = NovelSearchCache.Key(keyword: keyword, source: source, session: identity)
+                    if let rows = await searchCache.value(key) { return (source, rows, nil) }
+                    do {
+                        let rows = Array(try await search(source: source, keyword: keyword).prefix(100))
+                        try Task.checkCancellation()
+                        await searchCache.save(rows, for: key)
+                        return (source, rows, nil)
+                    } catch {
+                        try Task.checkCancellation()
+                        return (source, [], error.localizedDescription)
+                    }
                 }
             }
             for _ in 0..<min(5, selected.count) { submit() }
             var count = 0
             var seen = Set<String>()
-            while let (name, rows) = try await group.next() {
+            while let (source, rows, failure) = try await group.next() {
                 try Task.checkCancellation()
-                let batch = (rows ?? []).filter { seen.insert($0.id).inserted }
+                let batch = rows.filter { seen.insert($0.id).inserted }
                 results += batch
                 count += 1
-                await progress(OnlineSearchUpdate(message: name, completed: count, total: selected.count, matches: batch, failed: rows == nil))
+                await progress(OnlineSearchUpdate(message: source.name, completed: count, total: selected.count, matches: batch,
+                                                  failed: failure != nil, sourceID: source.id, failure: failure))
                 submit()
             }
         }
@@ -138,13 +153,19 @@ final class OnlineBookService: @unchecked Sendable {
     func download(
         _ detail: OnlineBookDetail,
         existingContents: [String?] = [],
+        existingImages: [Int: [ChapterImage]] = [:],
+        options: DownloadTextOptions = .legacy,
         progress: @MainActor @escaping (_ completed: Int, _ total: Int, _ title: String) -> Void,
-        checkpoint: @MainActor @escaping (_ index: Int, _ content: String) throws -> Void = { _, _ in }
+        checkpoint: @MainActor @escaping (_ index: Int, _ chapter: Chapter) throws -> Void = { _, _ in }
     ) async throws -> BookRecord {
         if detail.source.id == "fanqie" {
-            return try await fanqie.download(detail, existingContents: existingContents, progress: progress, checkpoint: checkpoint)
+            return try await fanqie.download(detail, existingContents: existingContents, options: options, progress: progress) { index, body in
+                try checkpoint(index, Chapter(title: detail.chapters[index].title, content: body))
+            }
         }
         let total = detail.chapters.count
+        guard total > 0 else { throw OnlineBookError.emptyTableOfContents }
+        var images = existingImages
         let parallelism = detail.source.crawl?.parallelism ?? 3
         var contents = Array<String?>(repeating: nil, count: total)
         for index in contents.indices where existingContents.indices.contains(index) {
@@ -154,20 +175,23 @@ final class OnlineBookService: @unchecked Sendable {
         let pending = contents.indices.filter { contents[$0] == nil }
         var nextPendingIndex = 0
 
-        try await withThrowingTaskGroup(of: (Int, String).self) { group in
+        try await withThrowingTaskGroup(of: (Int, Chapter).self) { group in
             func addNextTask() {
                 guard nextPendingIndex < pending.count else { return }
                 let index = pending[nextPendingIndex]
                 nextPendingIndex += 1
                 let reference = detail.chapters[index]
                 group.addTask { [self] in
-                    (index, try await downloadChapter(reference, source: detail.source))
+                    var chapter = try await downloadChapter(reference, source: detail.source)
+                    chapter.content = try options.apply(chapter.content, title: reference.title, source: detail.source.id)
+                    return (index, chapter)
                 }
             }
 
             for _ in 0..<min(parallelism, pending.count) { addNextTask() }
             while let (index, content) = try await group.next() {
-                contents[index] = content
+                contents[index] = content.content
+                images[index] = content.images
                 completed += 1
                 try Task.checkCancellation()
                 try await checkpoint(index, content)
@@ -178,7 +202,7 @@ final class OnlineBookService: @unchecked Sendable {
 
         try Task.checkCancellation()
         let chapters = detail.chapters.indices.map {
-            Chapter(title: detail.chapters[$0].title, content: contents[$0] ?? "")
+            Chapter(title: detail.chapters[$0].title, content: contents[$0] ?? "", images: images[$0])
         }
         return BookRecord(
             title: detail.title,
@@ -230,6 +254,7 @@ final class OnlineBookService: @unchecked Sendable {
                     status: clean(row["status"] ?? ""), url: url
                 ))
             }
+            if output.count >= 100 { return Array(output.prefix(100)) }
             for url in extraction.pageURLs where !visited.contains(url) && !pages.contains(where: { $0.url.absoluteString == url }) {
                 if pages.count >= 20 { break }
                 pages.append(try await request(urlString: url, source: source))
@@ -271,7 +296,32 @@ final class OnlineBookService: @unchecked Sendable {
         return chapters
     }
 
-    private func downloadChapter(_ reference: OnlineChapterReference, source: OnlineBookSource) async throws -> String {
+    func checkResumeDirectory(_ job: OnlineDownloadJob) async throws {
+        let expected = job.detail.chapters
+        guard !expected.isEmpty else { throw OnlineBookError.emptyTableOfContents }
+        let current: [OnlineChapterReference]
+        if job.detail.source.id == "fanqie" {
+            current = try await fanqie.detail(for: job.detail.result).chapters
+        } else {
+            current = try await tableOfContents(source: job.detail.source, bookURL: job.detail.result.url)
+        }
+        guard let start = current.firstIndex(of: expected[0]),
+              job.appendingTo != nil || start == 0,
+              current.dropFirst(start).starts(with: expected) else {
+            throw OnlineBookError.unsupportedPage("原站目录有变化，已保留断点，请核对目录后再下载")
+        }
+    }
+
+    func preview(_ detail: OnlineBookDetail, at index: Int) async throws -> Chapter {
+        guard detail.chapters.indices.contains(index) else { throw OnlineBookError.emptyTableOfContents }
+        var single = detail
+        single.chapters = [detail.chapters[index]]
+        let sample = try await download(single, progress: { _, _, _ in })
+        guard let first = sample.chapters.first else { throw OnlineBookError.emptyTableOfContents }
+        return first
+    }
+
+    private func downloadChapter(_ reference: OnlineChapterReference, source: OnlineBookSource) async throws -> Chapter {
         let attempts = max(1, (source.crawl?.retries ?? 2) + 1)
         var lastError: Error = OnlineBookError.emptyChapter(reference.title)
         for _ in 0..<attempts {
@@ -279,6 +329,8 @@ final class OnlineBookService: @unchecked Sendable {
                 var pageURLs = [reference.url]
                 var visited = Set<String>()
                 var sections: [String] = []
+                var images: [ChapterImage] = []
+                var imageBytes = 0
                 var pageIndex = 0
                 while pageIndex < pageURLs.count && pageIndex < 50 {
                     try Task.checkCancellation()
@@ -288,7 +340,21 @@ final class OnlineBookService: @unchecked Sendable {
                     try await throttle(source)
                     let page = try await request(urlString: url, source: source, timeout: source.chapter?.timeoutMillis)
                     let extraction = try await parser.chapter(html: page.html, baseURL: page.url.absoluteString, rule: source.chapter ?? .init())
-                    if !extraction.body.isEmpty { sections.append(extraction.body) }
+                    if !extraction.body.isEmpty {
+                        let parts = extraction.body.components(separatedBy: "\u{fffc}")
+                        var text = parts.first ?? ""
+                        for (index, part) in parts.dropFirst().enumerated() {
+                            if images.count < 24, imageBytes < 24 * 1024 * 1024, let path = extraction.images[safe: index],
+                               let bytes = try? await illustration(path, on: page.url) {
+                                images.append(ChapterImage(bytes: bytes))
+                                imageBytes += bytes.count
+                                text += "\u{fffc}"
+                            }
+                            text += part
+                        }
+                        try Task.checkCancellation()
+                        sections.append(text)
+                    }
                     var nextLinks = extraction.nextPageLinks
                     if let jsRule = source.chapter?.nextPageInJS, !jsRule.isEmpty,
                        let next = nextURLFromJSRule(jsRule, html: page.html, baseURL: page.url) {
@@ -304,7 +370,7 @@ final class OnlineBookService: @unchecked Sendable {
                 }
                 let body = normalizeParagraphs(sections.joined(separator: "\n\n"))
                 guard !body.isEmpty else { throw OnlineBookError.emptyChapter(reference.title) }
-                return body
+                return Chapter(title: reference.title, content: body, images: images.isEmpty ? nil : images)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -313,6 +379,25 @@ final class OnlineBookService: @unchecked Sendable {
             }
         }
         throw lastError
+    }
+
+    private func illustration(_ address: String, on page: URL) async throws -> Data {
+        guard let url = URL(string: address), url.scheme == "https", url.host?.lowercased() == page.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { throw OnlineBookError.invalidURL }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpShouldHandleCookies = false
+        request.setValue(page.absoluteString, forHTTPHeaderField: "Referer")
+        let (bytes, response) = try await session.data(for: request, delegate: NoRedirect())
+        guard (response as? HTTPURLResponse)?.statusCode == 200, bytes.count <= 8 * 1024 * 1024,
+              BookExport.imageFormat(bytes) != nil, ComicParser.thumbnail(bytes, pixels: 48) != nil else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return bytes
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     }
 
     private func requestSearch(source: OnlineBookSource, keyword: String) async throws -> FetchedPage {

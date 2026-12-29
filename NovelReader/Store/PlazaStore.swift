@@ -42,7 +42,7 @@ import Combine
             let rows = try await service.fetch(kind,channel:channel)
             guard token == generation, !Task.isCancelled else { return }
             guard !rows.isEmpty else { throw PlazaError.unavailable }
-            store(PlazaSnapshot(books:rows,date:Date()),for:kind)
+            store(PlazaSnapshot(books: rows, date: Date(), boardName: service.publicBoardName), for: kind)
             if kind == .newBooks { services[kind] = nil }
         } catch {
             if token == generation && !Task.isCancelled { errors[kind] = error.localizedDescription }
@@ -61,7 +61,7 @@ import Combine
         do {
             let rows = try await service.fetch(.monthly, channel:channel, after:chart.books)
             guard !Task.isCancelled, generation == token else { return }
-            store(PlazaSnapshot(books:rows,date:chart.date),for:.monthly)
+            store(PlazaSnapshot(books:rows,date:chart.date,boardName:service.publicBoardName),for:.monthly)
         } catch {
             if token == generation && !Task.isCancelled { errors[.monthly] = error.localizedDescription }
         }

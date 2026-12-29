@@ -194,7 +194,9 @@ final class LibraryStore: ObservableObject {
 
     func addDownloadedBook(_ book: BookRecord) throws {
         guard !archive.books.contains(where: {
-            ($0.fileType == .comic) == (book.fileType == .comic) && $0.title.localizedCaseInsensitiveCompare(book.title) == .orderedSame
+            ($0.fileType == .comic) == (book.fileType == .comic)
+                && ($0.origin != nil && book.origin != nil ? $0.origin?.id == book.origin?.id :
+                    $0.title.localizedCaseInsensitiveCompare(book.title) == .orderedSame && $0.author == book.author)
         }) else {
             throw LibraryError.duplicateBook(book.title)
         }

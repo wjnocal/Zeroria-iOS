@@ -9,6 +9,7 @@ struct HTMLSearchExtraction {
 struct HTMLChapterExtraction {
     var title: String
     var body: String
+    var images: [String]
     var nextPageLinks: [(url: String, text: String)]
 }
 
@@ -18,7 +19,7 @@ struct HTMLChapterExtraction {
 final class HTMLDOMParser: NSObject, WKNavigationDelegate {
     private let webView: WKWebView
     private var isReady = false
-    private var readiness: [CheckedContinuation<Void, Error>] = []
+    private var loadError: Error?
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -95,24 +96,22 @@ final class HTMLDOMParser: NSObject, WKNavigationDelegate {
         return HTMLChapterExtraction(
             title: value["title"] as? String ?? "",
             body: value["body"] as? String ?? "",
+            images: value["images"] as? [String] ?? [],
             nextPageLinks: links
         )
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isReady = true
-        readiness.forEach { $0.resume() }
-        readiness.removeAll()
+        loadError = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        readiness.forEach { $0.resume(throwing: error) }
-        readiness.removeAll()
+        loadError = error
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        readiness.forEach { $0.resume(throwing: error) }
-        readiness.removeAll()
+        loadError = error
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -122,7 +121,17 @@ final class HTMLDOMParser: NSObject, WKNavigationDelegate {
 
     private func ensureReady() async throws {
         if isReady { return }
-        try await withCheckedThrowingContinuation { continuation in readiness.append(continuation) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while !isReady {
+            if let error = loadError {
+                loadError = nil
+                webView.loadHTMLString("<html></html>", baseURL: nil)
+                throw error
+            }
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(25))
+        }
     }
 
     private func run(operation: String, html: String, baseURL: String, options: [String: Any]) async throws -> [String: Any] {
@@ -209,6 +218,12 @@ final class HTMLDOMParser: NSObject, WKNavigationDelegate {
           }
           const bodyDoc=new DOMParser().parseFromString('<div id="root">'+transformed+'</div>','text/html'); const root=bodyDoc.querySelector('#root');
           root.querySelectorAll('script,style,noscript').forEach(e=>e.remove());
+          const images=[];
+          root.querySelectorAll('img').forEach(e=>{
+            const link=absolute(e,'data-original')||absolute(e,'data-src')||absolute(e,'src');
+            if(!link.startsWith('https://') || images.length>=24){ e.remove();return; }
+            images.push(link);e.replaceWith(bodyDoc.createTextNode('\n\uFFFC\n'));
+          });
           root.querySelectorAll('br').forEach(e=>e.replaceWith(bodyDoc.createTextNode('\n')));
           root.querySelectorAll('p,div,dd,li,section,article').forEach(e=>e.append(bodyDoc.createTextNode('\n')));
           let body=(root.textContent||'').replace(/\r/g,'');
@@ -217,7 +232,7 @@ final class HTMLDOMParser: NSObject, WKNavigationDelegate {
           let next=[]; const explicit=select(doc,options.nextPage);
           const candidates=explicit.length?explicit:Array.from(doc.querySelectorAll('a[href]')).filter(e=>{const t=clean(e.textContent);return (t.includes('下一页')||t.includes('继续阅读'))&&!t.includes('下一章')});
           for(const e of candidates){const url=absolute(e,'href')||absolute(e,'value');if(url)next.push({url,text:clean(e.textContent)})}
-          return {title:value(doc,options.title,true),body,next};
+          return {title:value(doc,options.title,true),body,next,images};
         }
         return {};
         """#

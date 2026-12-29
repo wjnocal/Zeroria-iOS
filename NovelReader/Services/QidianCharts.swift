@@ -47,6 +47,7 @@ struct PlazaBook: Codable, Identifiable, Hashable {
 struct PlazaSnapshot: Codable {
     let books: [PlazaBook]
     let date: Date
+    var boardName: String? = nil
     var currentMonth: Bool { PlazaList.month(date) == PlazaList.month(.now) }
 }
 
@@ -65,11 +66,41 @@ enum PlazaError: LocalizedError {
     private var page: WKWebView?
     private var source: URL?
     private var generation = UUID()
+    private var desktop: (BoardQuery, BoardStore)?
+    private(set) var publicBoardName: String?
 
     func fetch(_ kind: PlazaList, channel: PlazaChannel, after: [PlazaBook] = []) async throws -> [PlazaBook] {
+        let attempt = UUID()
+        generation = attempt
+        if after.isEmpty { desktop = nil; publicBoardName = nil }
+        if desktop == nil {
+            do { return try await mobile(kind, channel: channel, after: after, token: attempt) }
+            catch { try Task.checkCancellation() }
+        }
+        guard generation == attempt else { throw CancellationError() }
+        let slug = kind == .monthly ? "yuepiao" : channel == .male ? "signNewBkAll" : "signnewbook"
+        guard let board = PublicBoard.available(channel).first(where: { $0.slug == slug }) else { throw PlazaError.unavailable }
+        let query = BoardQuery(board: board, channel: channel)
+        let store = desktop?.0 == query ? desktop!.1 : BoardStore()
+        if store.page == nil { await store.load(query, refresh: true) }
+        while let previous = store.page, previous.books.count <= after.count, !previous.nextPath.isEmpty {
+            try Task.checkCancellation()
+            guard attempt == generation else { throw CancellationError() }
+            await store.load(query, more: true)
+            if store.page?.books.count == previous.books.count { break }
+        }
+        try Task.checkCancellation()
+        guard attempt == generation else { throw CancellationError() }
+        guard store.message == nil, let rows = store.page?.books, !rows.isEmpty,
+              rows.prefix(after.count).map(\.id) == after.map(\.id) else { throw PlazaError.unavailable }
+        guard rows.count > after.count else { throw PlazaError.noMore }
+        desktop = (query, store)
+        publicBoardName = board.name
+        return rows
+    }
+
+    private func mobile(_ kind: PlazaList, channel: PlazaChannel, after: [PlazaBook], token: UUID) async throws -> [PlazaBook] {
         let url = kind.url(for: channel)
-        let token = UUID()
-        generation = token
         let web: WKWebView
         if !after.isEmpty, source == url, let page {
             web = page
@@ -77,6 +108,7 @@ enum PlazaError: LocalizedError {
             page?.stopLoading()
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
+            config.defaultWebpagePreferences.preferredContentMode = .mobile
             web = WKWebView(frame: CGRect(x:0,y:0,width:390,height:844), configuration: config)
             web.load(URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:15))
             source = url
@@ -85,7 +117,7 @@ enum PlazaError: LocalizedError {
         var books = after
         var requestedMore = false
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(16))
+        let deadline = clock.now.advanced(by: .seconds(8))
         while clock.now < deadline {
             try await Task.sleep(for: .milliseconds(280))
             guard token == generation else { throw CancellationError() }

@@ -71,6 +71,9 @@ struct SettingsView: View {
                     }
                     Button("阅读主题与排版", systemImage: "textformat.size") { typography = true }
                 }
+                Section("通用设置") {
+                    NavigationLink { DownloadPreferencesView() } label: { Label("下载正文", systemImage: "textformat.abc") }
+                }
                 Section("数据") {
                     Button("下载管理", systemImage: "arrow.down.circle") { tasks = true }
                     NavigationLink { AllMarksView() } label: { Label("我的摘录", systemImage: "highlighter") }
@@ -379,5 +382,27 @@ struct AllMarksView: View {
             ReaderView(bookID: $0.book).environmentObject(library)
         }
         .sheet(item: $export) { ShareSheet(url: $0.url) }
+    }
+}
+
+struct DownloadPreferencesView: View {
+    @AppStorage("download.filterAds") private var filter = true
+    @AppStorage("download.script") private var script: DownloadTextOptions.Script = .original
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("过滤第三方书源推广文案", isOn: $filter)
+            } footer: {
+                Text("仅过滤同时带推广提示和网址的短句。番茄原生正文不执行去广告。")
+            }
+            Section {
+                Picker("简繁转换", selection: $script) {
+                    ForEach(DownloadTextOptions.Script.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            } footer: {
+                Text("离线转换新下载和新追加的正文。目录标题和旧章保持原样，续传沿用任务开始时的选择。")
+            }
+        }.navigationTitle("下载正文")
     }
 }

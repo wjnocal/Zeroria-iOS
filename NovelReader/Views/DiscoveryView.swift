@@ -314,6 +314,12 @@ final class FanqieWebSession {
         UserDefaults.standard.set(value, forKey: Self.enabledKey)
     }
 
+    @MainActor func searchIdentity() async -> String {
+        guard enabled else { return "public" }
+        guard let value = await cookieHeader(for: Self.home, requireEnabled: false) else { return "expired" }
+        return AndroidBookArchive.sha256(Data(value.utf8))
+    }
+
     func hasSessionCookie() async -> Bool {
         !(await cookieHeader(for: Self.home, requireEnabled: false) ?? "").isEmpty
     }

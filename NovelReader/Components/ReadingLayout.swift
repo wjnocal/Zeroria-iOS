@@ -198,6 +198,7 @@ struct ReadingSurface: UIViewControllerRepresentable {
     var action: (Int) -> Void
     var changed: (Int) -> Void
     var select: (ReaderSelection) -> Void
+    var annotations = true
     var savedScrollY = 0
     var scrolled: ((Int) -> Void)? = nil
 
@@ -315,7 +316,7 @@ struct ReadingSurface: UIViewControllerRepresentable {
         }
 
         func textView(_ text: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let page = pager?.viewControllers?.first as? Leaf, range.length > 0 else { return nil }
+            guard parent.annotations, let page = pager?.viewControllers?.first as? Leaf, range.length > 0 else { return nil }
             guard page.layout.ranges.indices.contains(text.tag), text.isDescendant(of: page.view) else { return nil }
             let base = page.layout.selectionBase(text.tag)
             return ReadingMenu.make(text, range: range, base: base, suggested: suggestedActions) { [weak self] in

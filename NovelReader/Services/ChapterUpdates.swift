@@ -150,7 +150,8 @@ struct BookUpdate: Identifiable {
         status[detail.id] = n == 0 ? "没有可安全追加的章节" : "可更新 \(n) 章"
         guard n > 0 else { return }
         let offer = BookUpdate(id: book.id, detail: update, last: book.chapters.last?.id)
-        if manual || UserDefaults.standard.bool(forKey: "auto.\(book.id)") {
+        // A cross-site match discovered while searching is a suggestion only.
+        if !manual && book.origin?.id == detail.result.id && UserDefaults.standard.bool(forKey: "auto.\(book.id)") {
             accept(offer, library: library, searchID: searchID)
         } else if !offers.contains(where: { $0.id == book.id }) { offers.append(offer) }
     }

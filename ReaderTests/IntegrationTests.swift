@@ -2,7 +2,7 @@ import XCTest
 import UIKit
 @testable import NovelReader
 
-private final class Fixture: URLProtocol, @unchecked Sendable {
+final class Fixture: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var respond: ((URLRequest) -> (Int, Data, Double))?
     private var pending: DispatchWorkItem?
     override class func canInit(with request: URLRequest) -> Bool { true }

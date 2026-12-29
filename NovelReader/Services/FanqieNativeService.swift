@@ -120,7 +120,7 @@ final class FanqieNativeService: @unchecked Sendable {
                                 lockedChapterCount: lockedChapterCount, skippedChapterCount: skippedChapterCount)
     }
 
-    func download(_ detail: OnlineBookDetail, existingContents: [String?],
+    func download(_ detail: OnlineBookDetail, existingContents: [String?], options: DownloadTextOptions = .legacy,
                   progress: @MainActor @escaping (Int, Int, String) -> Void,
                   checkpoint: @MainActor @escaping (Int, String) throws -> Void) async throws -> BookRecord {
         guard !detail.chapters.isEmpty else { throw FanqieNativeError.noReadableChapters }
@@ -130,7 +130,8 @@ final class FanqieNativeService: @unchecked Sendable {
         let bookID = detail.result.url.split(separator: "/").last.map(String.init) ?? ""
         for index in contents.indices where contents[index] == nil {
             try Task.checkCancellation()
-            let body = try await chapter(detail.chapters[index], bookID: bookID)
+            let raw = try await chapter(detail.chapters[index], bookID: bookID)
+            let body = try options.apply(raw, title: detail.chapters[index].title, source: "fanqie")
             contents[index] = body
             completed += 1
             try await checkpoint(index, body)

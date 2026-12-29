@@ -5,6 +5,7 @@ private struct OnlineDetailRequest: Identifiable {
     var id = UUID()
     var result: OnlineBookResult?
     var directURL: String?
+    var preview: RecentPreview?
 }
 
 struct OnlineSearchView: View {
@@ -13,6 +14,7 @@ struct OnlineSearchView: View {
     @EnvironmentObject private var updates: UpdateCenter
     @StateObject private var model = OnlineSearchModel()
     @AppStorage("online.selectedSources") private var selectedSources = "default"
+    @AppStorage("online.previews.v1") private var previewData = Data()
     @AppStorage("online.history") private var historyData = Data()
     @State private var keyword = ""
     @AppStorage("online.fanqieOnly") private var fanqieOnly = false
@@ -72,11 +74,27 @@ struct OnlineSearchView: View {
                     Text("\(model.groupedResults.count) 本").contentTransition(.numericText())
                 }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22)
             }
+            if !model.failedSources.isEmpty && !model.isSearching {
+                Menu {
+                    ForEach(model.failedSources.keys.sorted(), id: \.self) { id in
+                        Button(model.failedSources[id] ?? id) {
+                            model.search(keyword: model.lastQuery, sourceIDs: [id], library: library, updates: updates, retry: true)
+                        }
+                    }
+                } label: {
+                    Label("重试未响应的书源（\(model.failedSources.count)）", systemImage: "arrow.clockwise").font(.footnote)
+                }
+            }
             if let error = model.errorMessage {
                 ContentUnavailableView("搜索未完成", systemImage: "exclamationmark.magnifyingglass", description: Text(error))
             } else if !model.hasSearched {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
+                        if !previewData.isEmpty {
+                            RecentPreviews(data: $previewData) { value in
+                                detailRequest = OnlineDetailRequest(result: value.result, preview: value)
+                            }
+                        }
                         if !history.isEmpty {
                             HStack {
                                 Text("最近搜索").readingTitle(20)
@@ -167,6 +185,8 @@ private final class OnlineSearchModel: ObservableObject {
     @Published var isSearching = false
     @Published var hasSearched = false
     @Published var errorMessage: String?
+    @Published var failedSources: [String: String] = [:]
+    private(set) var lastQuery = ""
     let service: OnlineBookService?
     var sources: [OnlineBookSource] { service?.sources ?? [] }
     private var task: Task<Void, Never>?
@@ -179,10 +199,18 @@ private final class OnlineSearchModel: ObservableObject {
         catch { service = nil; errorMessage = error.localizedDescription }
     }
 
-    func search(keyword: String, sourceIDs: Set<String>, library: LibraryStore, updates: UpdateCenter) {
+    func search(keyword: String, sourceIDs: Set<String>, library: LibraryStore, updates: UpdateCenter, retry: Bool = false) {
         guard let service else { return }
-        reset()
-        updates.status = [:]
+        if retry {
+            cancelSearch()
+            errorMessage = nil
+            for id in sourceIDs { failedSources.removeValue(forKey: id) }
+        } else {
+            reset()
+            updates.status = [:]
+        }
+        lastQuery = keyword
+        let request = searchID
         isSearching = true
         hasSearched = true
         status = "正在搜索 \(sourceIDs.count) 个书源"
@@ -190,7 +218,8 @@ private final class OnlineSearchModel: ObservableObject {
             var failures = 0
             do {
                 _ = try await service.search(keyword: keyword, sourceIDs: sourceIDs) { [self] update in
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, searchID == request else { return }
+                    if let failure = update.failure { failedSources[update.sourceID] = update.message + " · " + failure }
                     failures += update.failed ? 1 : 0
                     status = "\(update.completed) / \(update.total) 个书源 · \(failures) 个未响应"
                     results += update.matches
@@ -202,7 +231,7 @@ private final class OnlineSearchModel: ObservableObject {
                     }
                     drain(library, updates)
                 }
-                if !Task.isCancelled && failures == sourceIDs.count { errorMessage = "所选书源均未响应，请检查网络或更换书源。" }
+                if !Task.isCancelled && results.isEmpty && failures == sourceIDs.count { errorMessage = "所选书源均未响应，请检查网络或更换书源。" }
             } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
             if !Task.isCancelled { isSearching = false }
         }
@@ -249,6 +278,7 @@ private final class OnlineSearchModel: ObservableObject {
         groupedResults = []
         errorMessage = nil
         hasSearched = false
+        failedSources = [:]
     }
 }
 
@@ -476,6 +506,16 @@ private struct OnlineBookDetailView: View {
     @State private var message: String?
     @State private var fanqieLogin = false
     @State private var detailRevision = 0
+    @State private var preview: PreviewRoute?
+    @State private var resumed = false
+    @AppStorage("online.previews.v1") private var recent = Data()
+    private var resume: RecentPreview? {
+        RecentPreview.decode(recent).first { $0.id == detail?.id }
+    }
+
+    private func onShelf(_ book: BookRecord, _ detail: OnlineBookDetail) -> Bool {
+        book.fileType != .comic && (book.origin?.id == detail.result.id || (book.origin == nil && ChapterMatcher.sameBook(book, detail.result)))
+    }
 
 
     private var job: OnlineDownloadJob? {
@@ -523,10 +563,27 @@ private struct OnlineBookDetailView: View {
                                     .font(.headline)
                             }
                             VStack(alignment: .leading, spacing: 9) {
-                                ForEach(Array(detail.chapters.prefix(6).enumerated()), id: \.element.id) { index, chapter in
-                                    Text("\(index + 1). \(chapter.title)").lineLimit(1)
+                                if let resume, let index = resume.index(in: detail) {
+                                    Button("继续试读 · \(resume.chapter.title)", systemImage: "book") {
+                                        preview = PreviewRoute(index: index, offset: resume.offset)
+                                    }.buttonStyle(.bordered)
                                 }
-                                if detail.chapters.count > 6 { Text("…以及其余 \(detail.chapters.count - 6) 章").foregroundStyle(.secondary) }
+                                ForEach(detail.chapters.indices.prefix(6), id: \.self) { index in
+                                    Button {
+                                        preview = PreviewRoute(index: index)
+                                    } label: {
+                                        HStack {
+                                            Text("\(index + 1). \(detail.chapters[index].title)").lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: "chevron.right").font(.caption)
+                                        }.frame(minHeight: 36).contentShape(Rectangle())
+                                    }.accessibilityIdentifier("preview.\(index)")
+                                }
+                                if !detail.chapters.isEmpty {
+                                    NavigationLink {
+                                        NovelChapterList(detail: detail) { preview = PreviewRoute(index: $0) }
+                                    } label: { Label("全部可读目录", systemImage: "list.bullet") }
+                                }
                             }
                             .font(.subheadline)
                             if detail.chapters.isEmpty {
@@ -542,7 +599,11 @@ private struct OnlineBookDetailView: View {
                         .padding()
                     }
                 } else {
-                    ContentUnavailableView("无法读取", systemImage: "exclamationmark.triangle", description: Text(message ?? "未知错误"))
+                    ContentUnavailableView {
+                        Label("无法读取", systemImage: "exclamationmark.triangle")
+                    } description: { Text(message ?? "未知错误") } actions: {
+                        Button("重试") { detailRevision += 1 }
+                    }
                 }
             }
             .readerPresentation($reading, closeParent: true) {
@@ -552,6 +613,9 @@ private struct OnlineBookDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .task(id: "\(request.id)-\(detailRevision)") { await loadDetail() }
+            .fullScreenCover(item: $preview) { route in
+                if let service, let detail { NovelPreview(service, detail: detail, route: route) }
+            }
             .sheet(isPresented: $fanqieLogin) {
                 FanqieLoginView()
                     .onDisappear {
@@ -563,7 +627,7 @@ private struct OnlineBookDetailView: View {
 
     @ViewBuilder
     private func downloadControls(_ detail: OnlineBookDetail) -> some View {
-        if let current = library.books.first(where: { $0.title.localizedCaseInsensitiveCompare(detail.title) == .orderedSame }) {
+        if let current = library.books.first(where: { onShelf($0, detail) }) {
             Button("立即阅读", systemImage: "book.fill") { reading = ReaderRoute(id: "download", book: current.id) }.buttonStyle(.borderedProminent)
         }
         if let job, job.state == .queued || job.state == .running {
@@ -576,7 +640,7 @@ private struct OnlineBookDetailView: View {
             Text(job.errorMessage ?? job.state.label).font(.caption).foregroundStyle(.red)
             Button("从断点重试", systemImage: "arrow.clockwise") { downloads.retry(job.id) }
                 .buttonStyle(.borderedProminent)
-        } else if library.books.contains(where: { $0.title.localizedCaseInsensitiveCompare(detail.title) == .orderedSame }) {
+        } else if library.books.contains(where: { onShelf($0, detail) }) {
             Label("已加入书架", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         } else {
             Picker("下载格式", selection: $format) {
@@ -604,6 +668,12 @@ private struct OnlineBookDetailView: View {
             if let result = request.result { detail = try await service.detail(for: result) }
             else if let url = request.directURL { detail = try await service.detail(forBookURL: url) }
             if let detail {
+                if !resumed, let position = request.preview {
+                    resumed = true
+                    if let index = position.index(in: detail) {
+                        preview = PreviewRoute(index: index, offset: position.offset)
+                    } else { message = "目录已变化，请重新选择章节。原试读位置仍保留。" }
+                }
                 jobID = downloads.jobs.first(where: {
                     $0.detail.id == detail.id && $0.state != .completed
                 })?.id

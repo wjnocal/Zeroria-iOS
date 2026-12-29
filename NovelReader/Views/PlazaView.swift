@@ -123,7 +123,7 @@ struct PlazaView: View {
                     }
                     label: { PlazaRankRow(book:book) }
                 }
-                .listStyle(.plain).navigationTitle("人气新书")
+                .listStyle(.plain).navigationTitle(model.charts[.newBooks]?.boardName ?? "人气新书")
                 .toolbar { Button("完成") { showAll = false } }
             }
         }
@@ -134,7 +134,7 @@ struct PlazaView: View {
             HStack {
                 Button { showAll = true } label: {
                     HStack(spacing:6) {
-                        Text("人气新书").readingTitle(22)
+                        Text(model.charts[.newBooks]?.boardName ?? "人气新书").readingTitle(22)
                         Image(systemName:"chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
                     }.foregroundStyle(.primary)
                 }.disabled(fresh.isEmpty)
