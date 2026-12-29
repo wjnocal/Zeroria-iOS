@@ -559,7 +559,7 @@ enum AndroidSyncEngine {
     private static func millis(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
     private static func clamped(_ index: Int, count: Int) -> Int { count > 0 ? min(max(0, index), count - 1) : 0 }
 
-    private static func dayString(_ date: Date) -> String {
+    static func dayString(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.calendar = .current
         formatter.locale = .current
@@ -567,7 +567,7 @@ enum AndroidSyncEngine {
         return formatter.string(from: date)
     }
 
-    private static func parsedDay(_ value: String) -> Date? {
+    static func parsedDay(_ value: String) -> Date? {
         guard !value.isEmpty else { return nil }
         let formatter = DateFormatter()
         formatter.calendar = .current
@@ -576,11 +576,11 @@ enum AndroidSyncEngine {
         return formatter.date(from: value)
     }
 
-    private static func theme(_ mode: Int) -> ReaderTheme { [.light, .dark, .eyeCare, .paper, .gray, .deepGreen][min(max(0, mode), 5)] }
-    private static func themeMode(_ theme: ReaderTheme) -> Int { [ReaderTheme.light, .dark, .eyeCare, .paper, .gray, .deepGreen].firstIndex(of: theme) ?? 0 }
+    static func theme(_ mode: Int) -> ReaderTheme { [.light, .dark, .eyeCare, .paper, .gray, .deepGreen][min(max(0, mode), 5)] }
+    static func themeMode(_ theme: ReaderTheme) -> Int { [ReaderTheme.light, .dark, .eyeCare, .paper, .gray, .deepGreen].firstIndex(of: theme) ?? 0 }
     private static func font(_ mode: Int) -> ReaderFont { mode == 1 ? .serif : (mode == 2 ? .rounded : .system) }
     private static func fontMode(_ font: ReaderFont) -> Int { font == .serif ? 1 : (font == .rounded ? 2 : 0) }
-    private static func noteColor(_ value: Int) -> NoteColor {
+    static func noteColor(_ value: Int) -> NoteColor {
         switch value & 0x00FFFFFF {
         case 0x9BE7A5, 0xA5D6A7: .green
         case 0x90CAF9, 0x81D4FA: .blue
@@ -588,7 +588,7 @@ enum AndroidSyncEngine {
         default: .yellow
         }
     }
-    private static func androidColor(_ value: NoteColor) -> Int {
+    static func androidColor(_ value: NoteColor) -> Int {
         switch value {
         case .yellow: 0x66FFE08A
         case .green: 0x669BE7A5

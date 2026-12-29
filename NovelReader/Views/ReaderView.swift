@@ -31,7 +31,12 @@ struct ReaderView: View {
         if let onClose { onClose() } else { dismiss() }
     }
 
-    private var p: ReaderPreferences { library.archive.preferences }
+    @Environment(\.colorScheme) private var systemScheme
+    private var p: ReaderPreferences {
+        var value = library.archive.preferences
+        if value.followsSystemTheme == true { value.theme = systemScheme == .dark ? .dark : .light }
+        return value
+    }
     private var book: BookRecord? { library.book(id: bookID) }
     private var page: Int { layout?.page(at: offset) ?? 0 }
     private var dark: Bool { p.theme == .dark || p.theme == .deepGreen }
@@ -127,7 +132,7 @@ struct ReaderView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.theme.background.ignoresSafeArea())
-        .preferredColorScheme(dark ? .dark : .light)
+        .preferredColorScheme(p.followsSystemTheme == true ? nil : (dark ? .dark : .light))
         .interactiveDismissDisabled(p.mode == .scroll)
         .statusBarHidden(true)
         .persistentSystemOverlays(visible ? .automatic : .hidden)
@@ -228,6 +233,7 @@ struct ReaderView: View {
                     control("批注", "highlighter") { sheet = .notes }
                     control(dark ? "日间" : "夜间", dark ? "sun.max" : "moon") {
                         if !dark { lastLight = p.theme }
+                        library.archive.preferences.followsSystemTheme = false
                         library.archive.preferences.theme = dark ? lastLight : .dark
                     }
                     control("排版", "textformat.size") { settings = true }
@@ -390,6 +396,8 @@ struct ReaderSettingsSheet: View {
                     slider("段距", value: $preferences.paragraphSpacing, range: 0...16, suffix: "\(Int(preferences.paragraphSpacing))")
                     Stepper("首行缩进：\(preferences.firstLineIndent) 字", value: $preferences.firstLineIndent, in: 0...4)
                     slider("页边距", value: $preferences.pageMargin, range: 12...40, suffix: "\(Int(preferences.pageMargin))")
+                    Toggle("主题跟随系统", isOn: Binding(get: { preferences.followsSystemTheme == true },
+                                                   set: { preferences.followsSystemTheme = $0 }))
                     Picker("字体", selection: $preferences.font) {
                         ForEach(ReaderFont.allCases) { Text($0.rawValue).tag($0) }
                     }
@@ -397,7 +405,7 @@ struct ReaderSettingsSheet: View {
                 Section("主题") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 90))], spacing: 12) {
                         ForEach(ReaderTheme.allCases) { theme in
-                            Button { preferences.theme = theme } label: {
+                            Button { preferences.followsSystemTheme = false; preferences.theme = theme } label: {
                                 VStack(spacing: 7) {
                                     RoundedRectangle(cornerRadius: 9)
                                         .fill(theme.background)

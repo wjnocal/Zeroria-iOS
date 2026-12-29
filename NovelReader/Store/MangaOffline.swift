@@ -67,7 +67,7 @@ final class MangaOffline: ObservableObject {
     private let monitor = NWPathMonitor()
     private let simulateWiFi: Bool?
     private let disk: OfflineImages
-    private var connected = false
+    private(set) var connected = false
     var wifiOnly: Bool {
         get { UserDefaults.standard.object(forKey: "comic.wifi") as? Bool ?? true }
         set { objectWillChange.send(); UserDefaults.standard.set(newValue, forKey: "comic.wifi") }

@@ -10,6 +10,11 @@ struct MangaBookmark: Codable, Hashable, Identifiable {
 
 struct MangaFavorite: Codable, Hashable, Identifiable {
     var work: MangaWork
+    var wireID: String?
+    var wireMarks: [String:String]?
+    var cloudPin: Int?
+    var cloudFinished: Int?
+    var cloudID: String { wireID ?? id }
     var issues: [MangaIssue]
     var id: String { work.id }
     var current = ""
@@ -99,7 +104,10 @@ final class MangaLibrary: ObservableObject {
         var searches = [String: [String]]()
         var missing = Set<String>()
         var removed = [String: Date]()
+        var scopedRemovals: [String: [String: Date]]?
     }
+    var scope: String?
+    private(set) var revision = 0
     @Published private(set) var state = State()
     @Published private(set) var providers = [MangaProvider]()
     @Published private(set) var checking = false
@@ -235,6 +243,7 @@ final class MangaLibrary: ObservableObject {
         try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
         try writer(JSONEncoder().encode(next), store)
         state = next
+        revision &+= 1
     }
     func set<T>(_ path: WritableKeyPath<State, T>, _ value: T) {
         do { try change { $0[keyPath: path] = value } } catch { self.error = error.localizedDescription }
@@ -244,6 +253,14 @@ final class MangaLibrary: ObservableObject {
         do {
             try change { next in
                 if collect || next.books[book.id] != nil {
+                    if let scope, let previous = next.books[book.id] {
+                        var changes = next.scopedRemovals ?? [:]
+                        for mark in previous.marks.subtracting(book.marks) {
+                            let key = previous.wireMarks?[mark.id] ?? "page-" + CloudValue.hash(Data((book.cloudID + "|" + mark.id).utf8))
+                            changes[scope,default:[:]]["bookmark:" + key] = .now
+                        }
+                        next.scopedRemovals = changes
+                    }
                     next.books[book.id] = book
                     next.removed[book.id] = nil
                 }
@@ -262,7 +279,16 @@ final class MangaLibrary: ObservableObject {
     }
 
     func forget(_ id: String) {
-        do { try change { $0.books.removeValue(forKey: id); $0.removed[id] = .now } }
+        let key = state.books[id]?.cloudID ?? id
+        do { try change {
+            $0.books.removeValue(forKey: id)
+            $0.removed[id] = .now
+            if let scope {
+                var changes = $0.scopedRemovals ?? [:]
+                changes[scope,default:[:]]["book:" + key] = .now
+                $0.scopedRemovals = changes
+            }
+        } }
         catch { self.error = error.localizedDescription }
     }
 

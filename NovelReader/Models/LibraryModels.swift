@@ -169,6 +169,7 @@ struct ReadingEvent: Identifiable, Codable, Hashable, Sendable {
     var syncID: String?
     var syncDate: String?
     var syncCreatedAt: Date?
+    var cloudAccount: String?
 }
 
 enum ReaderTheme: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -208,6 +209,7 @@ enum ReaderFont: String, Codable, CaseIterable, Identifiable, Sendable {
     case system = "系统"
     case serif = "宋体"
     case rounded = "圆体"
+    case monospaced = "等宽"
 
     var id: String { rawValue }
 
@@ -216,6 +218,7 @@ enum ReaderFont: String, Codable, CaseIterable, Identifiable, Sendable {
         case .system: .default
         case .serif: .serif
         case .rounded: .rounded
+        case .monospaced: .monospaced
         }
     }
 }
@@ -247,6 +250,7 @@ struct ReaderPreferences: Codable, Hashable, Sendable {
     var mode: ReaderMode = .paged
     var simulatedTurn: Bool?
     var columns: ReaderColumns?
+    var followsSystemTheme: Bool?
 
     func readingWidth(_ available: CGFloat) -> CGFloat {
         let width = max(60, available - pageMargin * 2)
@@ -292,11 +296,25 @@ struct SyncTombstone: Codable, Hashable, Sendable {
     var type: String
     var syncID: String
     var deletedAt: Date
+    var cloudAccount: String?
 }
 
 struct WebDAVConfiguration: Codable, Hashable, Sendable {
     var serverURL = ""
     var username = ""
+    // nil denotes an existing v1 account. Newly saved accounts explicitly choose a mode.
+    var protocolVersion: Int?
+    var accountID: String {
+        var url = URLComponents(string: serverURL)
+        let host = url?.host?.lowercased()
+        url?.host = host
+        url?.scheme = "https"
+        if url?.port == 443 { url?.port = nil }
+        var root = url?.string ?? serverURL
+        if !root.hasSuffix("/") { root += "/" }
+        return CloudValue.hash(Data((root + "\u{0}" + username).utf8))
+    }
+    var v2Scope: String? { protocolVersion == 2 ? accountID : nil }
 }
 
 enum LibraryError: LocalizedError {

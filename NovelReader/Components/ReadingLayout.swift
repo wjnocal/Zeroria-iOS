@@ -38,7 +38,7 @@ final class ReadingLayout {
         gutter = columns == 2 ? 36 : 0
         columnWidth = max(1, (size.width - gutter) / CGFloat(columns))
         let font = UIFont.systemFont(ofSize: p.textSize)
-        let descriptor = font.fontDescriptor.withDesign(p.font == .serif ? .serif : p.font == .rounded ? .rounded : .default)
+        let descriptor = font.fontDescriptor.withDesign(p.font == .serif ? .serif : p.font == .rounded ? .rounded : p.font == .monospaced ? .monospaced : .default)
         let body = UIFont(descriptor: descriptor ?? font.fontDescriptor, size: p.textSize)
         let style = NSMutableParagraphStyle()
         style.lineSpacing = p.lineSpacing

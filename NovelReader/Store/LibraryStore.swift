@@ -268,7 +268,12 @@ final class LibraryStore: ObservableObject {
 
     func updateBook(id: UUID, _ update: (inout BookRecord) -> Void) {
         guard let index = archive.books.firstIndex(where: { $0.id == id }) else { return }
+        let before = archive.books[index]
         update(&archive.books[index])
+        let after = archive.books[index]
+        if before.chapters != after.chapters || before.originalData != after.originalData || before.coverData != after.coverData {
+            archive.books[index].syncContentHash = nil
+        }
         archive.books[index].updatedAt = Date()
     }
 
@@ -414,7 +419,7 @@ final class LibraryStore: ObservableObject {
         var cursor = startedAt
         while cursor < end, let day = calendar.dateInterval(of: .day, for: cursor) {
             let stop = min(end, day.end)
-            archive.readingEvents.append(ReadingEvent(bookID: bookID, startedAt: cursor, duration: stop.timeIntervalSince(cursor), syncID: UUID().uuidString))
+            archive.readingEvents.append(ReadingEvent(bookID: bookID, startedAt: cursor, duration: stop.timeIntervalSince(cursor), syncID: UUID().uuidString, cloudAccount: archive.webDAV?.v2Scope))
             cursor = stop
         }
     }
@@ -474,8 +479,8 @@ final class LibraryStore: ObservableObject {
 
     func addTombstone(type: String, syncID: String) {
         var metadata = archive.syncMetadata ?? SyncMetadata()
-        let tombstone = SyncTombstone(type: type, syncID: syncID, deletedAt: Date())
-        metadata.tombstones.removeAll { $0.type == type && $0.syncID == syncID }
+        let tombstone = SyncTombstone(type: type, syncID: syncID, deletedAt: Date(), cloudAccount: archive.webDAV?.v2Scope)
+        metadata.tombstones.removeAll { $0.type == type && $0.syncID == syncID && $0.cloudAccount == tombstone.cloudAccount }
         metadata.tombstones.append(tombstone)
         archive.syncMetadata = metadata
     }
