@@ -1,41 +1,4 @@
 import Foundation
-import Security
-
-struct LocalVault: Sendable {
-    private let service: String
-    init(_ purpose: String) { service = ReaderIdentity.keychainNamespace + "." + purpose }
-    private func query(_ key: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: key,
-         kSecAttrSynchronizable as String: false]
-    }
-    func load<T: Decodable>(_ type: T.Type, key: String) throws -> T? {
-        var match = query(key)
-        match[kSecReturnData as String] = true
-        match[kSecMatchLimit as String] = kSecMatchLimitOne
-        var value: CFTypeRef?
-        let status = SecItemCopyMatching(match as CFDictionary, &value)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = value as? Data else { throw MangaError.noKeychain }
-        return try JSONDecoder().decode(T.self, from: data)
-    }
-    func save<T: Encodable>(_ data: T, key: String) throws {
-        let match = query(key)
-        let fields = [kSecValueData as String: try JSONEncoder().encode(data) as Any,
-                      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as Any]
-        let result = SecItemUpdate(match as CFDictionary, fields as CFDictionary)
-        if result == errSecItemNotFound {
-            guard SecItemAdd(match.merging(fields) { _, new in new } as CFDictionary, nil) == errSecSuccess else {
-                throw MangaError.noKeychain
-            }
-        } else if result != errSecSuccess { throw MangaError.noKeychain }
-    }
-    func remove(_ key: String) throws {
-        let status = SecItemDelete(query(key) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw MangaError.noKeychain }
-    }
-}
 
 struct PrivateLibrary: Codable, Sendable {
     enum Kind: String, Codable, CaseIterable { case komga = "Komga", kavita = "Kavita" }

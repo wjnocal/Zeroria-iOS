@@ -155,34 +155,18 @@ struct WebDAVClient {
 }
 
 enum WebDAVPasswordStore {
-    private static let service = ReaderIdentity.keychainNamespace + ".webdav"
+    // Retain the pre-v2 service and account so an upgrade can use the saved password.
+    private static let vault = LocalVault("webdav")
     private static let account = "default"
-
     static func load() -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return "" }
+        guard let data = try? vault.read(account) else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
     }
-
-    static func save(_ password: String) {
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(base as CFDictionary)
-        guard !password.isEmpty else { return }
-        var value = base
-        value[kSecValueData as String] = Data(password.utf8)
-        value[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(value as CFDictionary, nil)
+    @discardableResult static func save(_ password: String) -> Bool {
+        do {
+            if password.isEmpty { try vault.remove(account) }
+            else { try vault.write(Data(password.utf8), key: account) }
+            return load() == password
+        } catch { return false }
     }
 }

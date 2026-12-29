@@ -25,7 +25,7 @@ struct WebDAVSettingsView: View {
                 Button("测试连接", systemImage: "network") { test(save: false) }
                 Button("验证并保存账号", systemImage: "key") { test(save: true) }
             } header: { Text("HTTPS 服务器") } footer: {
-                Text("密码只存入本机钥匙串。测试连接不会改动已保存的账号。")
+                Text("密码仅在本机加密保存。测试连接不会改动已保存的账号。")
             }.textInputAutocapitalization(.never).autocorrectionDisabled()
             if let saved = library.archive.webDAV {
                 Section("同步") {
@@ -82,8 +82,7 @@ struct WebDAVSettingsView: View {
                 let client = try WebDAVClient(configuration: config, password: secret)
                 try await client.testConnection()
                 if save {
-                    WebDAVPasswordStore.save(secret)
-                    guard WebDAVPasswordStore.load() == secret else { library.syncStatus = "钥匙串保存失败"; return }
+                    guard WebDAVPasswordStore.save(secret) else { library.syncStatus = "本机安全存储不可用，账号未更改"; return }
                     if config != library.archive.webDAV { automatic = false; last = 0 }
                     library.archive.webDAV = config
                 }

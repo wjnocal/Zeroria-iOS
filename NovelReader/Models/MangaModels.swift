@@ -15,7 +15,7 @@ enum MangaError: LocalizedError, Equatable {
         case .noSpace: "无法写入漫画资料，请检查剩余空间"
         case .status(let code): "来源响应异常（HTTP \(code)）"
         case .restricted: "仅支持公开的全年龄作品，部分作品需要在原站查看"
-        case .noKeychain: "无法访问本机钥匙串，未保存连接信息"
+        case .noKeychain: "本机安全存储不可用，未保存连接信息"
         case .wifi: "仅在无线局域网下下载已开启，请连接 Wi-Fi 后继续"
         case .damaged: "图片缺失或损坏，请在离线管理中修复"
         }

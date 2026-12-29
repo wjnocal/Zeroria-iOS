@@ -6,6 +6,15 @@ final class MangaProbe: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1", "只读联网测试")
     }
 
+    func testBangumiBooks() async throws {
+        var work = MangaWork(source: "mangadex", key: "fixture", title: "ONE PIECE")
+        work.zhTitle = "海贼王"
+        work.author = "尾田栄一郎"
+        work.year = "1997"
+        let value = try await MangaEnrichment(http: .live).bangumi(work)
+        XCTAssertNotNil(value?.web)
+    }
+
     func testMangaDexCatalogAndPages() async throws {
         let source = MangaDex(http: .live)
         let result = try await source.search(MangaQuery(text: "cat", language: "en"))

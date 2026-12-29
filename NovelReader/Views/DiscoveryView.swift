@@ -16,6 +16,7 @@ struct DiscoveryView: View {
             VStack(spacing: 0) {
                 Picker("发现方式", selection: $mode) {
                     Text("在线搜书").tag(0)
+                    Text("搜漫画").tag(2)
                     Text("网页浏览").tag(1)
                 }
                 .pickerStyle(.segmented)
@@ -28,12 +29,14 @@ struct DiscoveryView: View {
                         mode = 1
                         browser.navigate(url)
                     }
+                } else if mode == 2 {
+                    MangaSearchView(embedded: true)
                 } else {
                     browserContent
                 }
             }
             .background(Color.paper.ignoresSafeArea())
-            .navigationTitle(mode == 0 ? "发现" : (browser.title.isEmpty ? "网页浏览" : browser.title))
+            .navigationTitle(mode != 1 ? "发现" : (browser.title.isEmpty ? "网页浏览" : browser.title))
             .navigationBarTitleDisplayMode(.inline)
             .animation(.snappy, value: mode)
             .onChange(of: searchRequest?.id, initial: true) { _, id in

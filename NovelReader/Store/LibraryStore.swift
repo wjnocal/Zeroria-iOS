@@ -409,7 +409,7 @@ final class LibraryStore: ObservableObject {
         updateBook(id: bookID) { $0.notes.removeAll { $0.id == noteID } }
     }
 
-    func recordReadingSession(bookID: UUID, startedAt: Date, until end: Date = Date(), calendar: Calendar = .current) {
+    func recordReadingSession(bookID: UUID?, startedAt: Date, until end: Date = Date(), calendar: Calendar = .current) {
         guard end.timeIntervalSince(startedAt) >= 3 else { return }
         var cursor = startedAt
         while cursor < end, let day = calendar.dateInterval(of: .day, for: cursor) {

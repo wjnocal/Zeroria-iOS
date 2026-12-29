@@ -15,11 +15,19 @@ struct ContentView: View {
     @AppStorage("appRelease.auto") private var autoCheck = true
     @AppStorage("appearance") private var appearance = 0
     @State private var activeBook: UUID?
+    @State private var manga: MangaRoute?
+    private var isReading: Bool { activeBook != nil || manga != nil }
     var body: some View {
         ZStack {
             tabs
-                .accessibilityHidden(activeBook != nil)
-                .disabled(activeBook != nil)
+                .accessibilityHidden(isReading)
+                .disabled(isReading)
+            #if targetEnvironment(macCatalyst)
+            if let manga {
+                MangaFlow(root: manga) { self.manga = nil }
+                    .background(Color.paper.ignoresSafeArea()).zIndex(2)
+            }
+            #endif
             if let activeBook {
                 ReaderView(bookID: activeBook, onClose: { self.activeBook = nil })
                     .id(activeBook)
@@ -29,6 +37,12 @@ struct ContentView: View {
             }
         }
         .environment(\.desktopBook, $activeBook)
+        .environment(\.openManga, { manga = $0 })
+        #if !targetEnvironment(macCatalyst)
+        .fullScreenCover(item: $manga) { route in
+            MangaFlow(root: route) { manga = nil }
+        }
+        #endif
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 660, minHeight: 510)
         #endif

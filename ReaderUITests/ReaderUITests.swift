@@ -6,7 +6,8 @@ final class ReaderUITests: XCTestCase {
         continueAfterFailure = false
         app.launchArguments = ["-ReaderUITest", "-library.comics", name.contains("testComic") ? "YES" : "NO", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
         if name.contains("testRelease") { app.launchArguments.append("-ReleaseFixture") }
-        if name.contains("testComic") { app.launchArguments.append("-ComicFixture") }
+        if name.contains("testComicOnline") { app.launchArguments += ["-MangaFixture", "-manga.source", "mangadex"] }
+        else if name.contains("testComic") { app.launchArguments.append("-ComicFixture") }
         if name.contains("testAcrossChapters") { app.launchArguments.append("-LongScrollFixture") }
         if name.contains("testPlaza") {
             try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1", "广场联网交互验证")
@@ -24,6 +25,53 @@ final class ReaderUITests: XCTestCase {
 
     func tap(_ x: CGFloat, _ y: CGFloat) {
         app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+    }
+
+    func testComicOnlineReadingAndShelf() {
+        let search = app.buttons["comic.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let field = app.textFields["comic.query"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "comic.work.")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 6))
+        shot("搜漫画")
+        field.tap()
+        field.typeText("山河")
+        app.buttons["comic.submit"].firstMatch.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山河画卷")).firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        work.tap()
+        let star = app.buttons["comic.collect"].firstMatch
+        let read = app.buttons["comic.start"].firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 6))
+        shot("在线漫画详情")
+        read.tap()
+        XCTAssertTrue(app.staticTexts["1 / 3"].waitForExistence(timeout: 6))
+        app.buttons["下一页"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout: 5))
+        app.buttons["添加书签"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["删除书签"].firstMatch.waitForExistence(timeout: 5))
+        shot("在线漫画试读")
+        app.buttons["返回漫画详情"].firstMatch.tap()
+        XCTAssertTrue(star.waitForExistence(timeout: 6))
+        XCTAssertTrue(star.label.contains("收藏到书架"))
+        star.tap()
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 4))
+        back.tap()
+        let close = app.buttons["manga.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        let resume = app.buttons["comic.resume"].firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 6))
+        shot("在线漫画书架")
+        resume.tap()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["删除书签"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["下一话"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 / 3"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["添加书签"].firstMatch.waitForExistence(timeout: 3))
     }
 
     func testReleasePromptDismissal() {

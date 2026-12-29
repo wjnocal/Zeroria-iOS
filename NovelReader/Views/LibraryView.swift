@@ -10,6 +10,8 @@ private let importableBookTypes: [UTType] = [
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @ObservedObject private var mangaStore = MangaLibrary.shared
+    @Environment(\.openManga) private var openManga
     @AppStorage("library.comics") private var comics = false
     @AppStorage("library.listMode") private var novelList = false
     @AppStorage("library.comicList") private var comicList = false
@@ -92,12 +94,15 @@ struct LibraryView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 if !managing && !searching { banner }
-                if shelfBooks.isEmpty {
+                if comics && !managing && !mangaStore.books.isEmpty {
+                    MangaShelf(query: query, list: listMode)
+                }
+                if shelfBooks.isEmpty && (!comics || mangaStore.books.isEmpty) {
                     if comics {
                         ContentUnavailableView("还没有漫画", systemImage: "rectangle.stack",
                                                description: Text("从文件导入漫画，或收藏在线作品。"))
                     } else { classics }
-                } else {
+                } else if !shelfBooks.isEmpty {
                     collection
                 }
                 if !comics && !hideGuide && !managing && !searching { checklist }
@@ -209,7 +214,10 @@ struct LibraryView: View {
                 Button("全选") { selected = Set(visible.map(\.id)) }
                 Button("完成") { endSelection() }
             } else {
-                if !shelfBooks.isEmpty {
+                if comics {
+                    RoundAction("搜漫画", "magnifyingglass") { openManga(.browse) }
+                        .accessibilityIdentifier("comic.search")
+                } else if !shelfBooks.isEmpty {
                     RoundAction("搜索书架", "magnifyingglass") {
                         withAnimation(.snappy) { searching.toggle(); query = "" }
                         focused = searching
@@ -217,7 +225,19 @@ struct LibraryView: View {
                 }
                 Menu {
                     Button("从文件导入", systemImage: "folder") { importing = true }
-                    Button("在线搜书", systemImage: "globe.asia.australia") { discover() }
+                    if comics {
+                        Button("漫画源管理", systemImage: "rectangle.stack") { openManga(.sources) }
+                        Button("追更中心", systemImage: "bell") { openManga(.updates) }
+                        Button("离线管理", systemImage: "arrow.down.circle") { openManga(.offline) }
+                        Button("最近阅读", systemImage: "book.pages") { openManga(.history) }
+                        if !mangaStore.books.isEmpty || !shelfBooks.isEmpty {
+                            Button("搜索书架", systemImage: "magnifyingglass") { searching = true; focused = true }
+                            Button(listMode ? "切换网格" : "切换列表", systemImage: listMode ? "square.grid.2x2" : "list.bullet") { comicList.toggle() }
+                        }
+                        Divider()
+                    } else {
+                        Button("在线搜书", systemImage: "globe.asia.australia") { discover() }
+                    }
                     Button("管理分类", systemImage: "folder.badge.gearshape") { folders = true }
                     Button("导入记录", systemImage: "clock") { imports = true }
                     Button("阅读指南", systemImage: "questionmark.circle") { showGuide = true }
@@ -230,7 +250,20 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var banner: some View {
-        if let book = featured {
+        if comics, let online = onlineFeatured {
+            Button { openManga(.read(online.id)) } label: {
+                RiverBanner {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(online.lastRead == nil ? "新入书架" : "上次读到").font(.caption.weight(.medium))
+                        Text(online.work.displayTitle).readingTitle(25).lineLimit(1).minimumScaleFactor(0.72)
+                        if let issue = online.issues.first(where: { $0.id == online.current }) {
+                            Text("\(issue.title) · 第 \(online.page + 1) 页").font(.caption).lineLimit(1)
+                        }
+                        bannerAction(online.lastRead == nil ? "开始阅读" : "继续阅读")
+                    }.containerRelativeFrame(.horizontal, alignment: .leading) { w, _ in w * 0.45 }
+                }
+            }.buttonStyle(PressBook()).accessibilityIdentifier("comic.resume")
+        } else if let book = featured {
             Button { reading = readerRoute(id: "resume", book: book.id) } label: {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 9) {
@@ -243,16 +276,26 @@ struct LibraryView: View {
                 }
             }.buttonStyle(PressBook()).bookSource("resume", zoom, reduced)
         } else {
-            Button { importing = true } label: {
+            Button {
+                if comics { openManga(.browse) } else { importing = true }
+            } label: {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(comics ? "翻开新故事" : shelfBooks.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
-                        Text(comics ? "导入 CBZ、ZIP、图片文件夹或图片 EPUB" : "从文件添加 TXT 或 EPUB").font(.caption)
-                        bannerAction("导入书籍")
+                        Text(comics ? "搜索在线作品，或从右上角导入漫画" : "从文件添加 TXT 或 EPUB").font(.caption)
+                        bannerAction(comics ? "搜漫画" : "导入书籍")
                     }
                 }
             }.buttonStyle(PressBook())
         }
+    }
+
+    private var onlineFeatured: MangaFavorite? {
+        guard let book = mangaStore.books.filter({ !$0.complete }).max(by: {
+            ($0.lastRead ?? $0.added) < ($1.lastRead ?? $1.added)
+        }) else { return nil }
+        if let local = featured, (local.lastReadAt ?? local.createdAt) > (book.lastRead ?? book.added) { return nil }
+        return book
     }
 
     private func bannerAction(_ title: String) -> some View {

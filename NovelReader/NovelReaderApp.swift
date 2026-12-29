@@ -24,11 +24,13 @@ final class NovelReaderAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         OnlineDownloadManager.registerBackgroundTask()
+        MangaSchedule.register()
         return true
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         OnlineDownloadManager.shared.scheduleBackgroundProcessing()
+        MangaSchedule.schedule()
     }
 }
 
@@ -52,6 +54,7 @@ struct NovelReaderApp: App {
                     while !Task.isCancelled {
                         if UserDefaults.standard.bool(forKey: "webdav.auto") { await library.sync(automatic: true) }
                         library.queueMissingCovers(library.books)
+                        await MangaLibrary.shared.scheduledCheck()
                         try? await Task.sleep(for: .seconds(900))
                     }
                 }

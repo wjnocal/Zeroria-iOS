@@ -8,6 +8,9 @@ struct ComicPreferences: Codable, Hashable, Sendable {
     var speed = 40.0
     var darkPaper = true
     var dataSaver = false
+    var highQuality: Bool?
+    var keepAwake: Bool?
+    var showClock: Bool?
 
     func span(_ size: CGSize) -> Int {
         mode == .spread && size.width >= 720 && size.height > 0 ? 2 : 1
@@ -43,6 +46,13 @@ actor LocalComicPages {
 
 typealias ComicLoader = (_ index: Int) async throws -> ComicLeaf
 
+struct ComicAction: Identifiable {
+    let title: String
+    let symbol: String
+    let perform: () -> Void
+    var id: String { title }
+}
+
 struct ComicCanvas: View {
     let title: String
     let count: Int
@@ -56,8 +66,11 @@ struct ComicCanvas: View {
     var previous: (() -> Void)?
     var next: (() -> Void)?
     var online = false
+    var originalQuality = false
+    var extraActions: [ComicAction] = []
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
+    @State private var idleWasDisabled: Bool?
     @State private var visible = true
     @State private var thumbnails = false
     @State private var settings = false
@@ -107,6 +120,12 @@ struct ComicCanvas: View {
             .onChange(of: size) { _, _ in position = page; zoom = 1 }
         }
         .statusBarHidden(!visible)
+        .onAppear {
+            idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
+            if options.keepAwake == true { UIApplication.shared.isIdleTimerDisabled = true }
+        }
+        .onDisappear { if let idleWasDisabled { UIApplication.shared.isIdleTimerDisabled = idleWasDisabled } }
+        .onChange(of: options.keepAwake) { _, on in UIApplication.shared.isIdleTimerDisabled = on == true || idleWasDisabled == true }
         .onChange(of: options.mode) { _, _ in rolling = false; position = page; zoom = 1 }
         .onChange(of: page) { _, value in if position != value { position = value }; zoom = 1 }
         .onChange(of: phase) { _, value in if value != .active { rolling = false } }
@@ -131,7 +150,7 @@ struct ComicCanvas: View {
                     ComicLeafView(page: index, pixels: 4096, fit: fit, load: load)
                 }
             }
-            .id("\(page):\(options.dataSaver)")
+            .id("\(page):\(options.dataSaver):\(options.highQuality == true)")
             .transition(.opacity)
             .frame(minWidth: size.width, minHeight: size.height).contentShape(Rectangle())
             .onTapGesture(count: 2) { withAnimation(motion) { zoom = zoom > 1 ? 1 : 2.2 } }
@@ -156,6 +175,7 @@ struct ComicCanvas: View {
             LazyVStack(spacing: 0) {
                 ForEach(0..<count, id: \.self) { index in
                     ComicLeafView(page: index, pixels: 4096, fit: CGSize(width: min(1024, size.width), height: 0), load: load)
+                        .id("\(index):\(options.dataSaver):\(options.highQuality == true)")
                         .id(index)
                 }
             }
@@ -180,8 +200,13 @@ struct ComicCanvas: View {
 
     private var toolbar: some View {
         HStack(spacing: 4) {
-            RoundAction("返回书架", "chevron.left") { close() }
-            Text(title).font(.subheadline.bold()).lineLimit(1).frame(maxWidth: .infinity)
+            RoundAction(chapters != nil ? "返回漫画详情" : "返回书架", "chevron.left") { close() }
+            VStack {
+                Text(title).font(.subheadline.bold()).lineLimit(1)
+                if options.showClock == true {
+                    TimelineView(.periodic(from: .now, by: 30)) { time in Text(time.date, style: .time).font(.caption2) }
+                }
+            }.frame(maxWidth: .infinity)
             if let bookmark, let marked {
                 RoundAction(marked ? "删除书签" : "添加书签", marked ? "bookmark.fill" : "bookmark", action: bookmark)
             }
@@ -237,7 +262,21 @@ struct ComicCanvas: View {
                         Slider(value: $options.speed, in: 12...160, step: 4)
                     } else { Toggle("从右向左翻页", isOn: $options.rightToLeft) }
                     Toggle("深色背景", isOn: $options.darkPaper)
-                    if online { Toggle("优先加载省流图片", isOn: $options.dataSaver) }
+                    Toggle("显示时钟", isOn: Binding(get: { options.showClock ?? false }, set: { options.showClock = $0 }))
+                    Toggle("阅读时保持亮屏", isOn: Binding(get: { options.keepAwake ?? false }, set: { options.keepAwake = $0 }))
+                    if originalQuality {
+                        Picker("图片画质", selection: Binding(get: { options.highQuality == true ? 2 : options.dataSaver ? 1 : 0 },
+                                set: { options.dataSaver = $0 == 1; options.highQuality = $0 == 2 })) {
+                            Text("省流").tag(1); Text("标准").tag(0); Text("高清原图").tag(2)
+                        }
+                    } else if online { Toggle("优先加载省流图片", isOn: $options.dataSaver) }
+                }
+                if !extraActions.isEmpty {
+                    Section("当前分册") {
+                        ForEach(extraActions) { action in
+                            Button(action.title, systemImage: action.symbol) { settings = false; action.perform() }
+                        }
+                    }
                 }
                 Section {
                     Text("单页与双页可双击或捏合缩放。宽度不足时双页自动显示单页，窗口变宽后恢复。每本漫画单独记住阅读设置。")

@@ -3,6 +3,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    @Environment(\.openManga) private var openManga
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var releases: AppUpdateChecker
     @AppStorage("appRelease.auto") private var autoCheck = true
@@ -72,6 +73,7 @@ struct SettingsView: View {
                     Button("阅读主题与排版", systemImage: "textformat.size") { typography = true }
                 }
                 Section("通用设置") {
+                    Button { openManga(.sources) } label: { Label("漫画源管理", systemImage: "rectangle.stack") }
                     NavigationLink { NovelSourcesView() } label: { Label("书源更新与检测", systemImage: "books.vertical") }
                     NavigationLink { DownloadPreferencesView() } label: { Label("下载正文", systemImage: "textformat.abc") }
                 }
