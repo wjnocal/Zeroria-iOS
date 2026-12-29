@@ -22,8 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.wjnocal.novelreader.online-download</string>
-		<string>com.wjnocal.novelreader.download.*</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).online-download</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).download.*</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>

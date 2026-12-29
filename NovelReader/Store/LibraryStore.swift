@@ -71,7 +71,7 @@ final class LibraryStore: ObservableObject {
     private let encoder: JSONEncoder
 
     init(directoryOverride: URL? = nil) {
-        let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let applicationSupport = ReaderIdentity.storageRoot
         var directory = applicationSupport.appendingPathComponent("NovelReader", isDirectory: true)
         #if DEBUG
         if ProcessInfo.processInfo.readerIsTesting {
@@ -128,7 +128,7 @@ final class LibraryStore: ObservableObject {
                 let imported = try await Task.detached(priority: .userInitiated) {
                     try BookImporter.importBook(from: url)
                 }.value
-                guard !archive.books.contains(where: { $0.title == imported.title && $0.author == imported.author }) else {
+                guard !archive.books.contains(where: { $0.title == imported.title && $0.author == imported.author && ($0.fileType == .comic) == (imported.fileType == .comic) }) else {
                     throw LibraryError.duplicateBook(imported.title)
                 }
                 archive.books.insert(imported, at: 0)
@@ -440,7 +440,7 @@ final class LibraryStore: ObservableObject {
 
     func restore(from data: Data) throws {
         let decoder = LibraryDisk.decoder()
-        guard let restored = try? decoder.decode(LibraryArchive.self, from: data), restored.schemaVersion <= 1 else {
+        guard let restored = try? decoder.decode(LibraryArchive.self, from: data), LibraryDisk.valid(restored) else {
             throw LibraryError.invalidBackup
         }
         var safe = restored

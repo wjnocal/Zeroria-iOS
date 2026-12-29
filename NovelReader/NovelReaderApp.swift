@@ -70,6 +70,9 @@ struct NovelReaderApp: App {
                     UpdatePrompt(offer: offer, library: library, updates: updates)
                 }
         }
+#if targetEnvironment(macCatalyst)
+        .defaultSize(width: 1180, height: 780)
+#endif
     }
 }
 

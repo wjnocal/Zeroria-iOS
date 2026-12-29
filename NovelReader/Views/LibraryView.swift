@@ -105,7 +105,7 @@ struct LibraryView: View {
         .sheet(isPresented: $folders, onDismiss: { if !categories.contains(filter) { filter = "全部" } }) { FolderManager() }
         .sheet(isPresented: $imports) { ImportHistory() }
         .sheet(isPresented: $showGuide) { GuideView() }
-        .fullScreenCover(item: $reading) { route in
+        .readerPresentation($reading, closeParent: false) { route in
             ReaderView(bookID: route.book)
                 .bookZoom(route.id, zoom, reduced || route.openedInScrollMode)
                 .environmentObject(library)

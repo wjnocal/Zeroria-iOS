@@ -25,6 +25,12 @@ struct ReaderView: View {
     @AppStorage("reader.hintSeen") private var seen = false
     @State private var hint = false
 
+    var onClose: (() -> Void)? = nil
+
+    private func exitReader() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     private var p: ReaderPreferences { library.archive.preferences }
     private var book: BookRecord? { library.book(id: bookID) }
     private var page: Int { layout?.page(at: offset) ?? 0 }
@@ -34,7 +40,7 @@ struct ReaderView: View {
     var body: some View {
         Group {
             if book?.fileType == .comic {
-                ComicReaderView(bookID: bookID, onClose: { dismiss() })
+                ComicReaderView(bookID: bookID, onClose: { exitReader() })
                     .environmentObject(library)
             } else {
                 textReaderBody
@@ -111,7 +117,7 @@ struct ReaderView: View {
                             .crystal(Capsule()).allowsHitTesting(false)
                             .transition(.opacity).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, visible ? 172 : 60)
                     }
-                } else { Button("返回书架") { dismiss() } }
+                } else { Button("返回书架") { exitReader() } }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -127,7 +133,9 @@ struct ReaderView: View {
             scrollY = book.scrollY ?? 0
             if p.mode == .scroll { request += 1 }
             started = Date()
+#if !targetEnvironment(macCatalyst)
             beforeBrightness = UIScreen.main.brightness
+#endif
         }
         .task {
             if !seen {
@@ -159,7 +167,9 @@ struct ReaderView: View {
         }
         .onDisappear {
             finishSession()
+#if !targetEnvironment(macCatalyst)
             if let beforeBrightness { UIScreen.main.brightness = beforeBrightness }
+#endif
         }
         .sheet(item: $sheet) { tab in
             ReaderLibrarySheet(bookID: bookID, initial: tab, chapter: chapter, onSelect: { index, start in
@@ -180,7 +190,7 @@ struct ReaderView: View {
     private func controls(_ book: BookRecord) -> some View {
         VStack(spacing: 0) {
             HStack {
-                RoundAction("返回书架", "chevron.left") { dismiss() }
+                RoundAction("返回书架", "chevron.left") { exitReader() }
                 Spacer()
                 Text(book.title).font(.subheadline.bold()).lineLimit(1).padding(.horizontal, 16).frame(height: 42).crystal(Capsule())
                 Spacer()
@@ -418,7 +428,9 @@ extension Array {
 struct ReaderSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var preferences: ReaderPreferences
+#if !targetEnvironment(macCatalyst)
     @State private var brightness = Double(UIScreen.main.brightness)
+#endif
 
     var body: some View {
         NavigationStack {
@@ -434,11 +446,13 @@ struct ReaderSettingsSheet: View {
                             Text("仿真卷页").tag(true)
                         }
                     }
+#if !targetEnvironment(macCatalyst)
                     LabeledContent("亮度") {
                         Slider(value: $brightness, in: 0.05...1)
                             .frame(maxWidth: 220)
                             .onChange(of: brightness) { _, value in UIScreen.main.brightness = value }
                     }
+#endif
                 }
                 Section("排版") {
                     slider("字号", value: $preferences.textSize, range: 14...30, suffix: "\(Int(preferences.textSize))")

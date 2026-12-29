@@ -41,7 +41,7 @@ final class LibraryDisk: @unchecked Sendable {
         let decoder = Self.decoder()
         guard let saved = try? decoder.decode(Index.self, from: bytes) else {
             let legacy = try decoder.decode(LibraryArchive.self, from: bytes)
-            guard legacy.schemaVersion == 1 else { throw LibraryError.invalidBackup }
+            guard legacy.schemaVersion == 1, Self.valid(legacy) else { throw LibraryError.invalidBackup }
             loadFailed = false
             return legacy
         }
@@ -57,17 +57,31 @@ final class LibraryDisk: @unchecked Sendable {
             archive.books[i].coverData = payload.cover
             cache[id] = (ref, payload)
         }
+        guard Self.valid(archive) else { throw LibraryError.invalidBackup }
         loadFailed = false
         return archive
     }
 
+    // A partially imported or duplicate book must never become the next index.
+    static func valid(_ archive: LibraryArchive) -> Bool {
+        let books = archive.books
+        return archive.schemaVersion == 1 && Set(books.map(\.id)).count == books.count
+            && books.allSatisfy { !$0.chapters.isEmpty }
+    }
+
     func save(_ archive: LibraryArchive, restoring: Bool = false) throws {
-        guard !loadFailed || restoring else { throw LibraryError.invalidBackup }
+        guard (!loadFailed || restoring), Self.valid(archive) else { throw LibraryError.invalidBackup }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         var next = [UUID: (UUID, Payload)]()
+        // Keep previously referenced bodies until the new index is installed.
+        var staged: [URL] = []
+        var committed = false
+        defer {
+            if !committed { for file in staged { try? files.removeItem(at: file) } }
+        }
         var small = archive
         for i in small.books.indices {
             let book = archive.books[i]
@@ -78,6 +92,7 @@ final class LibraryDisk: @unchecked Sendable {
             } else {
                 let ref = UUID()
                 try encoder.encode(payload).write(to: url(ref), options: .atomic)
+                staged.append(url(ref))
                 next[book.id] = (ref, payload)
             }
             small.books[i].chapters = []
@@ -90,8 +105,10 @@ final class LibraryDisk: @unchecked Sendable {
         }
         let data = try encoder.encode(Index(archive: small, bodies: next.mapValues { $0.0 }))
         try data.write(to: index, options: .atomic)
+        committed = true
         if !loadFailed {
-            for (id, previous) in cache where next[id]?.0 != previous.0 { try? files.removeItem(at: url(previous.0)) }
+            let retained = Set(next.values.map { $0.0 })
+            for (_, previous) in cache where !retained.contains(previous.0) { try? files.removeItem(at: url(previous.0)) }
         }
         loadFailed = false
         cache = next

@@ -22,6 +22,8 @@ struct SettingsView: View {
     @AppStorage("fanqie.web.enabled") private var fanqieWebEnabled = false
     @State private var pendingBackup: Data?
     @State private var guide = false
+    @State private var choosingPicture = false
+    @State private var forAvatar = false
     @State private var tasks = false
     @State private var typography = false
 
@@ -30,9 +32,14 @@ struct SettingsView: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
+                        #if targetEnvironment(macCatalyst)
+                        Button { forAvatar = true; choosingPicture = true } label: { avatarContent }
+                            .buttonStyle(.plain).accessibilityLabel("更换头像")
+                        #else
                         PhotosPicker(selection: $avatar, matching: .images) {
                             avatarContent
                         }.buttonStyle(.plain).accessibilityLabel("更换头像")
+                        #endif
                         VStack(alignment: .leading, spacing: 5) {
                             TextField("昵称", text: $library.archive.userName)
                                 .font(.title3.bold())
@@ -51,9 +58,13 @@ struct SettingsView: View {
                         Text("浅色").tag(1)
                         Text("深色").tag(2)
                     }
+                    #if targetEnvironment(macCatalyst)
+                    Button("书架背景", systemImage: "photo.on.rectangle") { forAvatar = false; choosingPicture = true }
+                    #else
                     PhotosPicker(selection: $background, matching: .images) {
                         Label("书架背景", systemImage: "photo.on.rectangle")
                     }
+                    #endif
                     if !wallpaper.isEmpty {
                         LabeledContent("不透明度") { Slider(value: $opacity, in: 0.05...0.65) }
                         Button("恢复默认背景") { wallpaper = Data(); background = nil }
@@ -98,7 +109,7 @@ struct SettingsView: View {
                 Section("关于") {
                     Button("阅读指南", systemImage: "questionmark.circle") { guide = true }
                     Toggle("显示书架入门清单", isOn: Binding(get: { !hidden }, set: { hidden = !$0 }))
-                    LabeledContent("Zeroria", value: "iOS " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
+                    LabeledContent("Zeroria", value: ReaderIdentity.platform + " " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
                     Toggle("每天自动检查 GitHub 更新", isOn: $autoCheck)
                     Button(releases.checking ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
                         Task { await releases.check(manual: true) }
@@ -121,6 +132,27 @@ struct SettingsView: View {
             .onChange(of: background) { _, selection in
                 Task { if let data = await selection?.thumbnail(maximum: 1400) { wallpaper = data } }
             }
+            #if targetEnvironment(macCatalyst)
+            .fileImporter(isPresented: $choosingPicture, allowedContentTypes: [.image]) { result in
+                guard case .success(let url) = result else { return }
+                let avatarMode = forAvatar
+                Task {
+                    do {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            let scoped = url.startAccessingSecurityScopedResource()
+                            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                            return try Data(contentsOf: url)
+                        }.value
+                        if avatarMode {
+                            prepareAvatar(data)
+                        } else if let preview = await UIImage(data: data)?.byPreparingThumbnail(ofSize: CGSize(width: 1400, height: 1400)),
+                                  let bytes = preview.jpegData(compressionQuality: 0.85) {
+                            wallpaper = bytes
+                        } else { library.errorMessage = "无法读取背景图片" }
+                    } catch { library.errorMessage = error.localizedDescription }
+                }
+            }
+            #endif
             .sheet(isPresented: $tasks) { OnlineDownloadsView() }
             .sheet(isPresented: $fanqieLogin) {
                 FanqieLoginView()
@@ -341,7 +373,7 @@ struct AllMarksView: View {
         }
         .navigationTitle("我的摘录")
         .searchable(text: $query, prompt: "搜索书名、原文或批注")
-        .fullScreenCover(item: $reading) {
+        .readerPresentation($reading, closeParent: false) {
             ReaderView(bookID: $0.book).environmentObject(library)
         }
         .sheet(item: $export) { ShareSheet(url: $0.url) }

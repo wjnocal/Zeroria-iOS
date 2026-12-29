@@ -14,7 +14,30 @@ struct ContentView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("appRelease.auto") private var autoCheck = true
     @AppStorage("appearance") private var appearance = 0
+    @State private var activeBook: UUID?
     var body: some View {
+        ZStack {
+            tabs
+                .accessibilityHidden(activeBook != nil)
+                .disabled(activeBook != nil)
+            if let activeBook {
+                ReaderView(bookID: activeBook, onClose: { self.activeBook = nil })
+                    .id(activeBook)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.paper.ignoresSafeArea())
+                    .zIndex(2)
+            }
+        }
+        .environment(\.desktopBook, $activeBook)
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 660, minHeight: 510)
+        #endif
+        .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
+        .tint(Color.pine)
+        .environmentObject(releases)
+    }
+
+    private var tabs: some View {
         TabView(selection: $tab) {
             LibraryView { tab = 1 }
                 .tabItem { Label("书架", systemImage: "books.vertical.fill") }.tag(0)
@@ -30,9 +53,6 @@ struct ContentView: View {
             SettingsView()
                 .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }.tag(3)
         }
-        .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
-        .tint(Color.pine)
-        .environmentObject(releases)
         .task(id: phase) {
             guard phase == .active else { return }
             if ProcessInfo.processInfo.readerIsTesting {

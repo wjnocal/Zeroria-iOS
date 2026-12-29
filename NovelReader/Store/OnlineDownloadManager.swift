@@ -49,7 +49,7 @@ struct OnlineDownloadJob: Identifiable, Codable, Sendable {
 @MainActor
 final class OnlineDownloadManager: ObservableObject {
     static let shared = OnlineDownloadManager()
-    static let backgroundTaskIdentifier = "com.wjnocal.novelreader.online-download"
+    static let backgroundTaskIdentifier = ReaderIdentity.id + ".online-download"
 
     @Published private(set) var jobs: [OnlineDownloadJob] = []
 
@@ -65,14 +65,18 @@ final class OnlineDownloadManager: ObservableObject {
     private var canRun = false
     private var enteringBackground = false
     private var processingTask: BGProcessingTask?
-    private static let continuedID = "com.wjnocal.novelreader.download.queue"
+#if targetEnvironment(macCatalyst)
+    private var canContinue = false
+#else
+    private static let continuedID = ReaderIdentity.id + ".download.queue"
     private var continuedTask: BGTask?
     private var requestingContinuation = false
     private var continuedJobs = Set<UUID>()
     private var canContinue = false
+#endif
 
     init(directory: URL? = nil, service: OnlineBookService? = nil) {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let support = ReaderIdentity.storageRoot
         var location = directory
         #if DEBUG
         if location == nil && ProcessInfo.processInfo.readerIsTesting {
@@ -95,6 +99,9 @@ final class OnlineDownloadManager: ObservableObject {
     }
 
     static func registerBackgroundTask() {
+#if targetEnvironment(macCatalyst)
+        return
+#else
         if #available(iOS 26.0, *) {
             shared.canContinue = BGTaskScheduler.shared.register(forTaskWithIdentifier: continuedID, using: nil) { task in
                 guard let task = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
@@ -111,10 +118,14 @@ final class OnlineDownloadManager: ObservableObject {
             }
             Task { @MainActor in shared.handle(task) }
         }
+#endif
     }
 
     // Only explicit downloads and user-initiated retries request a visible system task.
     private func requestContinuation(for job: OnlineDownloadJob) {
+#if targetEnvironment(macCatalyst)
+        return
+#else
         guard #available(iOS 26.0, *), canContinue, UIApplication.shared.applicationState == .active else { return }
         continuedJobs.insert(job.id)
         if continuedTask != nil { reportProgress(); return }
@@ -125,8 +136,10 @@ final class OnlineDownloadManager: ObservableObject {
         requestingContinuation = true
         do { try BGTaskScheduler.shared.submit(request) }
         catch { requestingContinuation = false; continuedJobs.removeAll() }
+#endif
     }
 
+#if !targetEnvironment(macCatalyst)
     @available(iOS 26.0, *)
     private func handleContinuation(_ task: BGContinuedProcessingTask) {
         requestingContinuation = false
@@ -165,6 +178,9 @@ final class OnlineDownloadManager: ObservableObject {
         task.updateTitle(active.count == 1 ? "下载《\(active[0].detail.title)》" : "下载 \(active.count) 本书",
                          subtitle: "已完成 \(done) / \(total) 章")
     }
+#else
+    private func reportProgress() { }
+#endif
 
     func attach(library: LibraryStore) {
         self.library = library
@@ -236,9 +252,11 @@ final class OnlineDownloadManager: ObservableObject {
         reportProgress()
         try? FileManager.default.removeItem(at: jobDirectory(id))
         resumePendingJobs()
+#if !targetEnvironment(macCatalyst)
         if jobs.allSatisfy({ $0.state == .completed || $0.state == .failed }) {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
         }
+#endif
     }
 
     func resumePendingJobs() {
@@ -251,12 +269,16 @@ final class OnlineDownloadManager: ObservableObject {
     }
 
     func scheduleBackgroundProcessing() {
+#if targetEnvironment(macCatalyst)
+        return
+#else
         guard jobs.contains(where: { $0.state == .queued || $0.state == .running }) else { return }
         let request = BGProcessingTaskRequest(identifier: Self.backgroundTaskIdentifier)
         request.requiresNetworkConnectivity = true
         request.requiresExternalPower = false
         request.earliestBeginDate = Date(timeIntervalSinceNow: 30)
         try? BGTaskScheduler.shared.submit(request)
+#endif
     }
 
     private func start(_ id: UUID) {
@@ -267,7 +289,11 @@ final class OnlineDownloadManager: ObservableObject {
             $0.state = .running
             $0.errorMessage = nil
         }
+#if targetEnvironment(macCatalyst)
+        if processingTask == nil { beginApplicationBackgroundTask(for: id) }
+#else
         if processingTask == nil && (continuedTask == nil || !continuedJobs.contains(id)) { beginApplicationBackgroundTask(for: id) }
+#endif
         activeTasks[id] = Task { [weak self] in await self?.run(id) }
     }
 
@@ -558,15 +584,23 @@ final class OnlineDownloadManager: ObservableObject {
     }
 
     private func beginApplicationBackgroundTask(for id: UUID) {
+#if targetEnvironment(macCatalyst)
+        return
+#else
         let token = UIApplication.shared.beginBackgroundTask(withName: "下载网络小说") { [weak self] in
             MainActor.assumeIsolated { self?.suspend(id) }
         }
         if token != .invalid { applicationBackgroundTasks[id] = token }
+#endif
     }
 
     private func endApplicationBackgroundTask(for id: UUID) {
+#if targetEnvironment(macCatalyst)
+        return
+#else
         guard let token = applicationBackgroundTasks.removeValue(forKey: id), token != .invalid else { return }
         UIApplication.shared.endBackgroundTask(token)
+#endif
     }
 
     private func jobDirectory(_ id: UUID) -> URL {

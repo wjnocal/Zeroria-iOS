@@ -155,7 +155,7 @@ struct WebDAVClient {
 }
 
 enum WebDAVPasswordStore {
-    private static let service = "com.wjnocal.novelreader.webdav"
+    private static let service = ReaderIdentity.keychainNamespace + ".webdav"
     private static let account = "default"
 
     static func load() -> String {
