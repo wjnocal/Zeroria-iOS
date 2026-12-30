@@ -96,7 +96,20 @@ struct RiverBanner<Content: View>: View {
 }
 
 struct BookCoverView: View {
-    var book: BookRecord
+    private let title: String
+    private let author: String
+    private let isPinned: Bool
+    private let cover: Data?
+    private let index: Int
+
+    init(book: BookRecord) {
+        title = book.title
+        author = book.author
+        isPinned = book.isPinned
+        cover = book.coverData
+        index = Classics.titles.firstIndex(of: title) ?? title.utf8.reduce(0) { ($0 + Int($1)) % 3 }
+    }
+
     private static let panels: [UIImage] = {
         guard let image = UIImage(named: "Jackets")?.cgImage else { return [] }
         let width = image.width / 3
@@ -108,24 +121,11 @@ struct BookCoverView: View {
     var body: some View {
         GeometryReader { proxy in
             let w = proxy.size.width
-            let index = Classics.titles.firstIndex(of: book.title) ?? book.title.utf8.reduce(0) { ($0 + Int($1)) % 3 }
-            ZStack {
-                if let data = book.coverData, let image = UIImage(data: data) {
-                    Image(uiImage: image).resizable().scaledToFill()
+            Group {
+                if let data = cover {
+                    ShelfArtwork(bytes:data, size:proxy.size) { jacket(width:w) }
                 } else {
-                    if Self.panels.indices.contains(index) {
-                        Image(uiImage: Self.panels[index]).resizable()
-                    } else { Color.pine }
-                    VStack(spacing: w * 0.045) {
-                        Text(book.title).font(.system(size: w * 0.167, weight: .semibold, design: .serif))
-                            .lineLimit(2).minimumScaleFactor(0.52)
-                        Text(book.author).font(.system(size: w * 0.085)).lineLimit(1)
-                            .opacity(0.82)
-                        Spacer(minLength: 0)
-                    }
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(index == 1 ? Color.white : Color(red: 0.15, green: 0.14, blue: 0.12))
-                    .padding(.horizontal, w * 0.09).padding(.top, w * 0.12)
+                    jacket(width:w)
                 }
             }
             .frame(width: w, height: proxy.size.height).clipped()
@@ -136,10 +136,28 @@ struct BookCoverView: View {
             .clipShape(RoundedRectangle(cornerRadius: w * 0.052))
             .shadow(color: .black.opacity(0.16), radius: w * 0.045, x: 1, y: w * 0.04)
             .overlay(alignment: .topTrailing) {
-                if book.isPinned { Image(systemName: "bookmark.fill").foregroundStyle(Color.seal).padding(.trailing, 6) }
+                if isPinned { Image(systemName: "bookmark.fill").foregroundStyle(Color.seal).padding(.trailing, 6) }
             }
         }
         .accessibilityHidden(true)
+    }
+
+    private func jacket(width w: CGFloat) -> some View {
+        ZStack {
+            if Self.panels.indices.contains(index) {
+                Image(uiImage: Self.panels[index]).resizable()
+            } else { Color.pine }
+            VStack(spacing: w * 0.045) {
+                Text(title).font(.system(size: w * 0.167, weight: .semibold, design: .serif))
+                    .lineLimit(2).minimumScaleFactor(0.52)
+                Text(author).font(.system(size: w * 0.085)).lineLimit(1)
+                    .opacity(0.82)
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(index == 1 ? Color.white : Color(red: 0.15, green: 0.14, blue: 0.12))
+            .padding(.horizontal, w * 0.09).padding(.top, w * 0.12)
+        }
     }
 }
 

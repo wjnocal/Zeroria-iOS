@@ -345,3 +345,40 @@ extension BookParityTests {
         XCTAssertThrowsError(try BookExport.file(book,format:.epub))
     }
 }
+
+extension BookParityTests {
+    @MainActor func testShelfCoverFitsDisplayAndUpdatesWhenBookKeepsItsIdentity() async throws {
+        let cache = ShelfThumbnails()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        func make(_ width: Int, _ height: Int) -> Data {
+            let size = CGSize(width: width, height: height)
+            return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { context in
+                UIColor.orange.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+        var book = BookRecord(title: "更换封面", author: "测试", fileType: .txt, chapters: [])
+        let id = book.id
+        let original = make(1536, 2048)
+        book.coverData = original
+        let list = await cache.image(for: original, pixels: 256)
+        XCTAssertEqual(list?.width, 192)
+        XCTAssertEqual(list?.height, 256)
+        let grid = await cache.image(for: original, pixels: 8192)
+        XCTAssertEqual(grid?.width, 768)
+        XCTAssertEqual(grid?.height, 1024)
+        XCTAssertEqual(book.coverData, original)
+        book.coverData = make(1200, 600)
+        XCTAssertEqual(book.id, id)
+        let replacement = await cache.image(for: try XCTUnwrap(book.coverData), pixels: 512)
+        XCTAssertEqual(replacement?.width, 512)
+        XCTAssertEqual(replacement?.height, 256)
+        let bad = await cache.image(for: Data("损坏的封面".utf8), pixels: 512)
+        XCTAssertNil(bad)
+        let restored = await cache.image(for: original, pixels: 512)
+        XCTAssertGreaterThanOrEqual(restored?.height ?? 0, 512)
+        XCTAssertGreaterThan(restored?.height ?? 0, restored?.width ?? 0)
+    }
+}

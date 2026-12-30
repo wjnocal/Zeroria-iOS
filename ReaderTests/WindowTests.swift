@@ -56,3 +56,60 @@ import UIKit
         XCTAssertEqual(library.book(id: comic.id)?.currentChapterIndex, 1)
     }
 }
+
+extension WindowTests {
+    func testShelfReplacesVisibleCoverWithSameBookID() async throws {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: 960, height: 1280)
+        func cover(_ color: UIColor) -> Data {
+            UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.9) { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+
+        var book = BookRecord(title: "换封面", author: "样例", fileType: .txt, chapters: [])
+        book.coverData = cover(.red)
+        let host = UIHostingController(rootView: BookCoverView(book: book).frame(width: 144, height: 202))
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.windowLevel = .normal + 1
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        // Check the rendered tile. A successful decode alone doesn't guarantee
+        // that SwiftUI discarded the old request in a reused grid cell.
+        func centerMatches(channel: Int) async throws -> Bool {
+            let view = try XCTUnwrap(host.view)
+            for _ in 0..<20 {
+                try await Task.sleep(for: .milliseconds(80))
+                view.layoutIfNeeded()
+                let sample = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { _ in
+                    view.drawHierarchy(in: view.bounds.offsetBy(dx: -view.bounds.midX, dy: -view.bounds.midY),
+                                       afterScreenUpdates: true)
+                }
+                let rgb = try XCTUnwrap(sample.cgImage)
+                var components = [UInt8](repeating: 0, count: 4)
+                components.withUnsafeMutableBytes { buffer in
+                    let context = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    context?.draw(rgb, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
+                if components[channel] > 200, components[2 - channel] < 60 { return true }
+            }
+            return false
+        }
+
+        let first = try await centerMatches(channel: 0)
+        XCTAssertTrue(first, "Original cover should be red")
+        book.coverData = cover(.blue)
+        host.rootView = BookCoverView(book: book).frame(width: 144, height: 202)
+        let second = try await centerMatches(channel: 2)
+        XCTAssertTrue(second, "A change of cover with the same ID should paint blue")
+    }
+}
