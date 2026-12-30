@@ -178,17 +178,38 @@ private final class OPDSFeed: NSObject, XMLParserDelegate {
     private var inTitle = false
     private var selected: (URL, Int)?
     private var seen = Set<String>()
+    // Kavita can generate a fresh namespace prefix on each link (e.g. p5).
+    // Keep its scope, including nested rebindings to unrelated namespaces.
+    private var pagePrefixes = [String: [Bool]]()
     init(library: PrivateLibrary, base: URL) { self.library = library; self.base = base }
 
     func parse(_ data: Data) throws -> [OPDSItem] {
         guard data.count <= 2 * 1024 * 1024, let text = String(data: data, encoding: .utf8),
               !text.contains("<!DOCTYPE"), !text.contains("<!ENTITY") else { throw MangaError.invalid }
         let parser = XMLParser(data: data)
+        parser.shouldReportNamespacePrefixes = true
         parser.shouldResolveExternalEntities = false
         parser.externalEntityResolvingPolicy = .never
         parser.delegate = self
         guard parser.parse(), depth == 0 else { throw MangaError.invalid }
         return entries
+    }
+
+    func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+        pagePrefixes[prefix, default: []].append(namespaceURI == "http://vaemendis.net/opds-pse/ns")
+    }
+
+    func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
+        _ = pagePrefixes[prefix]?.popLast()
+        if pagePrefixes[prefix]?.isEmpty == true { pagePrefixes.removeValue(forKey: prefix) }
+    }
+
+    private func pageCount(_ attributes: [String: String]) -> Int? {
+        for (key, value) in attributes where key.hasSuffix(":count") {
+            let prefix = String(key.dropLast(":count".count))
+            if pagePrefixes[prefix]?.last == true { return Int(value) }
+        }
+        return attributes["count"].flatMap(Int.init)
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
@@ -207,7 +228,7 @@ private final class OPDSFeed: NSObject, XMLParserDelegate {
         let path = raw.replacingOccurrences(of: "{pageNumber}", with: "PAGEINDEX").replacingOccurrences(of: "{maxWidth}", with: "1920")
         guard let url = URL(string: path, relativeTo: base)?.absoluteURL, library.allows(url) else { return }
         if next { add("下一页", url, 0) }
-        else if stream, let count = Int(a["pse:count"] ?? a["count"] ?? ""), (1...50000).contains(count) {
+        else if stream, let count = pageCount(a), (1...50000).contains(count) {
             selected = (url, count)
         } else if !stream, selected == nil { selected = (url, 0) }
     }

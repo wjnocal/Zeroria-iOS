@@ -112,6 +112,38 @@ final class MangaIntegrationTests: XCTestCase {
         XCTAssertFalse(json.contains("fixture-only"))
     }
 
+    func testKavitaStreamPrefixesFollowNamespaceScope() async throws {
+        let doc = Data("""
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:pages="http://vaemendis.net/opds-pse/ns">
+          <entry><title>Volume 1</title>
+            <link rel="http://vaemendis.net/opds-pse/stream" type="image/jpeg"
+              href="/image?chapterId=1&amp;pageNumber={pageNumber}" p5:count="3" xmlns:p5="http://vaemendis.net/opds-pse/ns"/>
+          </entry>
+          <entry xmlns:pages="urn:other"><title>Unrelated</title>
+            <link rel="http://vaemendis.net/opds-pse/stream" href="/other/{pageNumber}" pages:count="35"/>
+          </entry>
+          <entry><title>Volume 2</title>
+            <link rel="http://vaemendis.net/opds-pse/stream" href="/second/%7BpageNumber%7D" pages:count="4"/>
+          </entry>
+          <entry><title>Plain</title>
+            <link rel="http://vaemendis.net/opds-pse/stream" href="/legacy/{pageNumber}" count="1"/>
+          </entry>
+          <entry xmlns:pse="urn:unrelated"><title>Wrong namespace</title>
+            <link rel="http://vaemendis.net/opds-pse/stream" href="/not-pages/{pageNumber}" pse:count="12"/>
+          </entry>
+        </feed>
+        """.utf8)
+        var cfg = try PrivateLibrary(.kavita, address: "https://sample.invalid/api/opds/fixture")
+        let http = MangaTransport { _, _ in doc }
+        let entries = try await Kavita(library: cfg, http: http).list()
+        XCTAssertEqual(entries.map(\.title), ["Volume 1", "Volume 2", "Plain"])
+        XCTAssertEqual(entries.map(\.count), [3, 4, 1])
+        let volume = try XCTUnwrap(entries.first { $0.title == "Volume 1" })
+        cfg.streams[volume.id] = volume
+        let pages = try Kavita(library: cfg, http: http).pages(volume.id)
+        XCTAssertEqual(pages.pictures.map(\.standard.query), (0...2).map { "chapterId=1&pageNumber=\($0)" })
+    }
+
     @MainActor func testPrivateKeychainRoundTrip() throws {
         let vault = LocalVault("test-" + UUID().uuidString)
         let link = try PrivateLibrary(.komga, address: "https://sample.invalid/root", username: "test", secret: UUID().uuidString)
