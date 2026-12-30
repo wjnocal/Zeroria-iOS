@@ -181,46 +181,59 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func rebind(_ id: UUID, to new: BookRecord) {
-        guard !new.chapters.isEmpty, let old = book(id: id), old.pendingDownloadID == nil else { return }
+    @discardableResult
+    func rebind(_ id: UUID, to new: BookRecord) -> Bool {
+        guard !new.chapters.isEmpty, let position = archive.books.firstIndex(where:{ $0.id == id }),
+              archive.books[position].pendingDownloadID == nil else { return false }
+        var snapshot = archive
+        var copy = snapshot.books[position]
+        var map = BookRelocation(from:copy.chapters,to:new.chapters)
+        let anchor = map.position(copy.currentChapterIndex,copy.currentPageStartOffset)
+        copy.chapters = new.chapters
+        copy.author = new.author
+        copy.coverData = new.coverData ?? copy.coverData
+        copy.originalData = new.originalData
+        copy.originalExtension = new.originalExtension
+        copy.fileType = new.fileType
+        copy.chapterSplitMode = new.chapterSplitMode
+        copy.bookDescription = new.bookDescription
+        copy.origin = nil
+        copy.remoteFileType = nil
+        copy.expectedChapters = nil
+        copy.syncContentHash = nil
+        copy.currentChapterIndex = anchor.index
+        copy.currentPageStartOffset = anchor.offset ?? 0
+        copy.currentPageIndex = 0
+        copy.scrollY = nil
+        copy.updatedAt = Date()
+        for i in copy.bookmarks.indices {
+            let mark = copy.bookmarks[i]
+            let spot = map.position(mark.chapterIndex,mark.pageStartOffset)
+            copy.bookmarks[i].chapterIndex = spot.index
+            copy.bookmarks[i].chapterTitle = new.chapters[spot.index].title
+            copy.bookmarks[i].pageStartOffset = spot.offset
+            copy.bookmarks[i].pageIndex = 0
+            copy.bookmarks[i].updatedAt = copy.updatedAt
+        }
+        for i in copy.notes.indices {
+            let note = copy.notes[i]
+            let spot = map.position(note.chapterIndex,note.pageStartOffset,quote:note.selectedText)
+            copy.notes[i].chapterIndex = spot.index
+            copy.notes[i].chapterTitle = new.chapters[spot.index].title
+            copy.notes[i].pageStartOffset = spot.offset
+            copy.notes[i].pageIndex = 0
+            copy.notes[i].updatedAt = copy.updatedAt
+        }
+        // The old body and any pending updates remain intact if disk writes fail.
+        snapshot.books[position] = copy
+        do { try persist(snapshot) }
+        catch { return false }
+        archive = snapshot
         for job in OnlineDownloadManager.shared.jobs where job.appendingTo == id && job.state != .completed {
             OnlineDownloadManager.shared.cancel(job.id)
         }
-        let locations = Dictionary(grouping: new.chapters.indices, by: { new.chapters[$0].title })
-        func mapped(_ index: Int) -> Int {
-            if let title = old.chapters[safe: index]?.title, let matches = locations[title], matches.count == 1 { return matches[0] }
-            return min(max(0, index), new.chapters.count - 1)
-        }
-        updateBook(id:id) { copy in
-            copy.chapters = new.chapters
-            copy.author = new.author
-            copy.coverData = new.coverData ?? old.coverData
-            copy.originalData = new.originalData
-            copy.originalExtension = new.originalExtension
-            copy.fileType = new.fileType
-            copy.chapterSplitMode = new.chapterSplitMode
-            copy.bookDescription = new.bookDescription
-            copy.origin = nil
-            copy.remoteFileType = nil
-            copy.syncContentHash = nil
-            copy.currentChapterIndex = mapped(old.currentChapterIndex)
-            copy.currentPageStartOffset = min(old.currentPageStartOffset ?? 0, new.chapters[copy.currentChapterIndex].content.utf16.count)
-            copy.currentPageIndex = 0
-            copy.scrollY = nil
-            for i in copy.bookmarks.indices {
-                let index = mapped(copy.bookmarks[i].chapterIndex)
-                copy.bookmarks[i].chapterIndex = index
-                copy.bookmarks[i].chapterTitle = new.chapters[index].title
-                copy.bookmarks[i].updatedAt = Date()
-            }
-            for i in copy.notes.indices {
-                let index = mapped(copy.notes[i].chapterIndex)
-                copy.notes[i].chapterIndex = index
-                copy.notes[i].chapterTitle = new.chapters[index].title
-                copy.notes[i].updatedAt = Date()
-            }
-        }
         UserDefaults.standard.removeObject(forKey: "auto.\(id)")
+        return true
     }
 
     func importWebPage(title: String, sourceURL: URL?, text: String) throws {

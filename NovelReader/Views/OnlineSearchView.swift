@@ -12,7 +12,7 @@ struct OnlineSearchView: View {
     @EnvironmentObject private var downloads: OnlineDownloadManager
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var updates: UpdateCenter
-    @StateObject private var model = OnlineSearchModel()
+    @StateObject private var model: OnlineSearchModel
     @ObservedObject private var catalog = SourceCatalog.novels
     @AppStorage("online.selectedSources") private var selectedSources = "default"
     @AppStorage("online.previews.v1") private var previewData = Data()
@@ -27,6 +27,12 @@ struct OnlineSearchView: View {
     @FocusState private var focused: Bool
     @Binding var searchRequest: PlazaSearch?
     var browse: (String) -> Void
+
+    init(searchRequest: Binding<PlazaSearch?>, model: OnlineSearchModel? = nil, browse: @escaping (String) -> Void) {
+        self._searchRequest = searchRequest
+        self._model = StateObject(wrappedValue: model ?? OnlineSearchModel())
+        self.browse = browse
+    }
 
     private var history: [String] { (try? JSONDecoder().decode([String].self, from: historyData)) ?? [] }
     private var activeSourceIDs: Set<String> {
@@ -203,8 +209,9 @@ struct OnlineSearchView: View {
 }
 
 @MainActor
-private final class OnlineSearchModel: ObservableObject {
-    @Published var groupedResults: [OnlineBookResultGroup] = []
+final class OnlineSearchModel: ObservableObject {
+    @Published private(set) var batches = OnlineBookResultGroup.Batches()
+    var groupedResults: [OnlineBookResultGroup] { batches.rows }
     @Published var status = ""
     @Published var isSearching = false
     @Published var hasSearched = false
@@ -218,7 +225,8 @@ private final class OnlineSearchModel: ObservableObject {
     private var updateTask: Task<Void, Never>?
     private var queue = [OnlineBookResult]()
     private var results = [OnlineBookResult]()
-    init() {
+    init(service supplied: OnlineBookService? = nil) {
+        if let supplied { service = supplied; return }
         do { service = try OnlineBookService() }
         catch { service = nil; errorMessage = error.localizedDescription }
     }
@@ -243,6 +251,11 @@ private final class OnlineSearchModel: ObservableObject {
         }
         lastQuery = keyword
         let request = searchID
+        // Compare each candidate with a set, then revalidate the live book
+        // immediately before checking for chapters. A shelf can change mid-search.
+        let known = Set(library.books.lazy.filter {
+            $0.pendingDownloadID == nil && $0.fileType != .comic
+        }.map { OnlineBookResultGroup.normalizedTitle($0.title) })
         isSearching = true
         hasSearched = true
         status = "正在搜索 \(sourceIDs.count) 个书源"
@@ -255,13 +268,11 @@ private final class OnlineSearchModel: ObservableObject {
                     failures += update.failed ? 1 : 0
                     status = "\(update.completed) / \(update.total) 个书源 · \(failures) 个未响应"
                     results += update.matches
-                    groupedResults = OnlineBookResultGroup.grouped(results)
-                    queue += update.matches.filter { result in
-                        library.books.contains { book in
-                            book.pendingDownloadID == nil && OnlineBookResultGroup.normalizedTitle(book.title) == OnlineBookResultGroup.normalizedTitle(result.bookName)
-                        }
+                    if !update.matches.isEmpty { batches.append(update.matches) }
+                    if !known.isEmpty {
+                        queue += update.matches.filter { known.contains(OnlineBookResultGroup.normalizedTitle($0.bookName)) }
+                        drain(library, updates, service:service, request:request)
                     }
-                    drain(library, updates)
                 }
                 if !Task.isCancelled && results.isEmpty && failures == sourceIDs.count { errorMessage = "所选书源均未响应，请检查网络或更换书源。" }
             } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
@@ -269,14 +280,16 @@ private final class OnlineSearchModel: ObservableObject {
         }
     }
 
-    private func drain(_ library: LibraryStore, _ updates: UpdateCenter) {
+    private func drain(_ library: LibraryStore, _ updates: UpdateCenter, service: OnlineBookService, request: UUID) {
         guard updateTask == nil, !queue.isEmpty else { return }
         updateTask = Task {
             while !queue.isEmpty && !Task.isCancelled {
                 var result = queue.removeFirst()
-                if result.author.isEmpty, let full = try? await service?.metadata(for: result) { result = full.0 }
-                guard !Task.isCancelled else { return }
-                if let book = library.books.first(where: { ChapterMatcher.sameBook($0, result) }) {
+                if result.author.isEmpty, let full = try? await service.metadata(for: result) { result = full.0 }
+                guard !Task.isCancelled, searchID == request else { return }
+                if let book = library.books.first(where: {
+                    $0.fileType != .comic && $0.pendingDownloadID == nil && ChapterMatcher.sameBook($0, result)
+                }) {
                     await updates.check(book, result: result, manual: true, library: library, searchID: searchID)
                 }
             }
@@ -285,12 +298,15 @@ private final class OnlineSearchModel: ObservableObject {
     }
 
     func enrich(_ result: OnlineBookResult) async {
+        let request = searchID
         guard result.author.isEmpty || result.latestChapter.isEmpty,
-              let full = try? await service?.metadata(for: result), !Task.isCancelled,
+              let full = try? await service?.metadata(for: result), !Task.isCancelled, request == searchID,
               let index = results.firstIndex(where: { $0.id == result.id }) else { return }
         results[index].author = full.0.author
         results[index].latestChapter = full.0.latestChapter
-        groupedResults = OnlineBookResultGroup.grouped(results)
+        var refreshed = OnlineBookResultGroup.Batches()
+        refreshed.append(results)
+        batches = refreshed
     }
 
     func cancelSearch() {
@@ -307,7 +323,7 @@ private final class OnlineSearchModel: ObservableObject {
     func reset() {
         cancelSearch()
         results = []
-        groupedResults = []
+        batches = OnlineBookResultGroup.Batches()
         errorMessage = nil
         hasSearched = false
         failedSources = [:]

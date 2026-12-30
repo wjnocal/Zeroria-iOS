@@ -187,23 +187,34 @@ struct OnlineBookResultGroup: Identifiable, Hashable, Sendable {
         results.lazy.map(\.latestChapter).first(where: { !$0.isEmpty }) ?? ""
     }
 
+    /// Later sources fill the existing row without changing its identity,
+    /// scroll position or order. Reuse the title key across search batches.
+    struct Batches {
+        private var index = [String:Int]()
+        private(set) var rows = [OnlineBookResultGroup]()
+
+        mutating func append(_ results: [OnlineBookResult]) {
+            for result in results {
+                let key = normalizedTitle(result.bookName)
+                guard !key.isEmpty else { continue }
+                if let i = index[key] {
+                    guard !rows[i].results.contains(where:{ $0.sourceID == result.sourceID }) else { continue }
+                    if !result.author.isEmpty, rows[i].results.allSatisfy({ $0.author.isEmpty }) {
+                        rows[i].author = result.author
+                    }
+                    rows[i].results.append(result)
+                } else {
+                    index[key] = rows.count
+                    rows.append(.init(id:key,title:result.bookName,author:result.displayAuthor,results:[result]))
+                }
+            }
+        }
+    }
+
     static func grouped(_ results: [OnlineBookResult]) -> [Self] {
-        var order: [String] = []
-        var buckets: [String: [OnlineBookResult]] = [:]
-        for result in results {
-            let key = normalizedTitle(result.bookName)
-            guard !key.isEmpty else { continue }
-            if buckets[key] == nil { order.append(key) }
-            buckets[key, default: []].append(result)
-        }
-        return order.compactMap { key in
-            guard let bucket = buckets[key] else { return nil }
-            var sourceIDs = Set<String>()
-            let matches = bucket.filter { sourceIDs.insert($0.sourceID).inserted }
-            guard let first = matches.first else { return nil }
-            let author = matches.lazy.map(\.author).first(where: { !$0.isEmpty }) ?? "未知作者"
-            return Self(id: key, title: first.bookName, author: author, results: matches)
-        }
+        var groups = Batches()
+        groups.append(results)
+        return groups.rows
     }
 
     static func normalizedTitle(_ value: String) -> String {

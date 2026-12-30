@@ -121,6 +121,28 @@ final class ReadingLayout {
         let width = columnWidth
         let height = max(1, size.height)
         let estimate = max(256, Int(width * height / max(1, p.textSize * p.textSize) * 2))
+        // One pair per layout, never shared with the on-screen reader. Reusing
+        // the text systems avoids allocating two UITextViews per candidate line.
+        func makeProbe(framed: Bool) -> UITextView {
+            let view = UITextView(usingTextLayoutManager:false)
+            if framed {
+                view.frame = CGRect(x:0,y:0,width:width,height:height)
+                view.isScrollEnabled = false
+                view.isEditable = false
+            }
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+            return view
+        }
+        let detached = makeProbe(framed:false)
+        let framed = makeProbe(framed:true)
+        func fits(_ text:NSAttributedString, in probe:UITextView) -> Bool {
+            // Drop any typing attributes inherited from the previous last
+            // paragraph, including a collapsed blank line.
+            probe.typingAttributes = [:]
+            probe.attributedText = text
+            return probe.sizeThatFits(CGSize(width:width,height:.greatestFiniteMagnitude)).height <= height + 0.5
+        }
         while start < output.length {
             var length = min(estimate, output.length - start)
             var lines = [Int]()
@@ -142,21 +164,14 @@ final class ReadingLayout {
             // Check that the standalone UITextView fits before committing the cut.
             while let count = lines.last, lines.count > 1 {
                 let candidate = Self.segment(output, NSRange(location: start, length: count), prefix)
-                // TextKit's insertion line changes when a detached view is given its
-                // final bounds. Both measurements must fit after a window resize.
-                func measured(_ framed: Bool) -> CGFloat {
-                    let probe = UITextView(usingTextLayoutManager: false)
-                    if framed {
-                        probe.frame = CGRect(x: 0, y: 0, width: width, height: height)
-                        probe.isScrollEnabled = false
-                        probe.isEditable = false
-                    }
-                    probe.textContainerInset = .zero
-                    probe.textContainer.lineFragmentPadding = 0
-                    probe.attributedText = candidate
-                    return probe.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-                }
-                if measured(false) <= height + 0.5 && measured(true) <= height + 0.5 { break }
+                // For a regular text line the text container already has the
+                // display width. Only a terminal paragraph separator creates a
+                // second, empty insertion line that can change with the bounds.
+                // Keep the framed check for all separators and illustrated pages.
+                let last = source.character(at:start + count - 1)
+                let needsFrame = chapter.images?.isEmpty == false ||
+                    Unicode.Scalar(last).map(CharacterSet.newlines.contains) == true
+                if fits(candidate,in:detached) && (!needsFrame || fits(candidate,in:framed)) { break }
                 lines.removeLast()
             }
             let count = lines.last ?? source.rangeOfComposedCharacterSequence(at: start).length

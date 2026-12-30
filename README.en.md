@@ -1,8 +1,8 @@
 <p align="center">
   <img src="NovelReader/Assets.xcassets/AppIcon.appiconset/Ria.png" width="88" alt="Zeroria app icon">
 </p>
-<h1 align="center">Zeroria · iOS</h1>
-<p align="center">Read TXT and EPUB on your iPhone. Pick up where you left off on another device.</p>
+<h1 align="center">Zeroria · Apple</h1>
+<p align="center">Read novels and comics on iPhone, iPad and Mac. Pick a separate reading list for each device.</p>
 <p align="center"><a href="README.md">简体中文</a> · <a href="#build-and-run">Build and run</a> · <a href="#sync-and-backups">Sync and backups</a></p>
 
 Zeroria is a native Swift and SwiftUI reader with a Chinese interface. Import a book and read offline without creating an account. When you want to find your next book, browse public charts on Qidian and Fanqie and send a title to search.
@@ -30,24 +30,34 @@ In 广场, switch between male and female channels. Qidian offers new books, mon
 
 Downloads support pause and resume. You can start reading after the first chapter is ready. Background execution depends on iOS scheduling. If a task stops, reopen the app and check its progress. Third-party sites may change or become unavailable. Only access, download and export content you are entitled to use.
 
+## Comics and source updates
+
+Use the selector on the bookshelf to switch between novels and comics. Import CBZ, ZIP, image folders or image-based EPUBs. In 发现 → 搜漫画, you can preview a chapter before adding it to your library. MangaDex supports online reading. Pixiv provides public, all-ages works. Connect your own Komga or Kavita library using HTTPS. Each source controls its available offline, export and sync options.
+
+- Manage novel updates and connectivity checks from 我的 → 书源更新与检测. Temporary unavailability requires three independent connection failures.
+- Open the comic shelf and choose ⋯ → 漫画源管理 → 漫画源更新与导入. You can use the official catalog, import or paste rules, or subscribe over HTTPS. Automatic checks are off by default. Review domains and permissions before importing. Networks that resolve public sites to virtual addresses may cause requests to be blocked.
+- Reading gestures are introduced on first use. Returning users see new features only. Replay the tour with sample content from ⋯ → 阅读指南.
+- The Apple targets use the native Fanqie integration. The Tomato engine is unavailable in this build.
+
 ## Sync and backups
 
-1. Export a separate backup on each device before the first sync (我的 → 导出 JSON 备份).
-2. Open 我的 → WebDAV 同步. Enter your HTTPS WebDAV address, username and app password. Use the same account and directory on each device.
-3. Test the connection, save the account and choose 立即双向同步. Check your library and progress before enabling automatic foreground sync.
+1. Export a separate backup from 我的 on each device and keep a separate copy of important original files.
+2. In 我的 → WebDAV 同步, enter the same HTTPS address, username and app password on each device. Choose 验证并保存账号 to validate and save the account.
+3. Open ⋯ → 云端书架 on either shelf to preview the cloud library. Choose 启用按书同步 to start with an empty selection. Existing books stay on the device.
+4. Upload or download once, or keep selected books in sync. Pick content, progress, bookmarks and annotations per book. Assign books to devices from 设备. For an independent copy, use 仅下载. Every device on the account can still read cloud records.
 
-For compatibility with the [Android](https://github.com/wjnocal/Zeroria-Android) and HarmonyOS clients, the remote manifest is still `NovelReaderSync/manifest.json`. The Xcode project and internal folders also retain the name `NovelReader`. No manual migration is needed.
+Legacy sync uses `NovelReaderSync/manifest.json`. The v2 cloud library writes into a separate directory. It leaves the legacy files in place. Open 管理 to preview migration. Changes made later in legacy clients do not automatically appear in v2.
 
 > [!IMPORTANT]
-> Two-way sync propagates deletions. Restoring a JSON backup replaces the local library rather than merging it. Backups omit WebDAV credentials but contain books and reading history. Keep them private.
+> Check the deletion scope before confirming. Restoring a JSON backup replaces the local shelf and progress and retains the device's WebDAV connection. Backups contain local books, saved originals, reading history, bookmarks, notes and typography. They exclude online comic favorites, site logins, WebDAV credentials, download jobs and offline image caches. Keep backups private.
 
 ## Build and run
 
-Use Xcode 26 or newer and an iPhone running iOS 17 or newer. No external package manager is required.
+Deployment targets are iOS or iPadOS 17 and macOS 14 via Mac Catalyst. Use Xcode 26 or newer. All dependencies are system frameworks.
 
 1. Open [NovelReader.xcodeproj](NovelReader.xcodeproj) and select the `NovelReader` scheme.
-2. For a simulator, choose an installed iPhone simulator and press ⌘R. No development team is required.
-3. For a device, enable automatic signing, choose your team and use an identifier you can sign. A different identifier creates a separate installation without the old library. If you change it, update the background task IDs in [Info.plist](NovelReader/Info.plist) and [OnlineDownloadManager.swift](NovelReader/Store/OnlineDownloadManager.swift) together.
+2. Choose an iPhone simulator, iPad simulator or My Mac (Mac Catalyst) and press ⌘R. The Mac sidebar and 阅读 menu provide direct access to import, search, cloud and downloads. Use ⌘1 through ⌘5 to switch sections.
+3. For signing, choose your team and an identifier you can sign. Background task IDs follow the bundle identifier. Use `PARITY_SUFFIX=.appleparity` to build an isolated preview with separate local data and credentials. For upgrade tests, use the same bundle ID and signing identity before and after the upgrade.
 
 The source tree contains no personal signing certificates or provisioning profiles. An unsigned IPA needs signing before installation on a standard iPhone. Building directly with Xcode is recommended.
 
@@ -65,7 +75,7 @@ xcodebuild -project NovelReader.xcodeproj -scheme NovelReader \
 
 ## Data and artwork
 
-The WebDAV password is stored in the device Keychain. Search, rankings, online cover matching and downloads contact third-party sites. Some sources use HTTP. Sync sends books and reading data to the server you configure.
+WebDAV credentials use the device Keychain. Mac builds without the required entitlement can seal credentials locally on devices with a Secure Enclave. Search, rankings, online cover matching and downloads contact third-party sites. Some sources use HTTP. Sync sends books and reading data to the server you configure.
 
 Zeroria is a personal learning project, not an official Qidian or Fanqie client. Redact account details, server addresses and personal reading history from issue reports.
 

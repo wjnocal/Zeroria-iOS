@@ -175,3 +175,83 @@ final class BookParityTests: XCTestCase {
         XCTAssertThrowsError(try ZIPArchive(data: damaged).data(for: "a"))
     }
 }
+
+extension BookParityTests {
+    @MainActor func testMixedInsertionLinesFitIndependentTextViews() throws {
+        // A new paragraph after an empty line must not inherit the font or
+        // indent of a previous probe. Test both standalone and attached sizing.
+        let short = "湖上泛舟。🌙\n\n"
+        let mixed = short + String(repeating:"远山横黛。草木有本心，何求美人折？👩🏽‍🌾",count:12) + "\n\n" + short + "次段。\n\n\n"
+        let chapter = Chapter(title:"山月", content:String(repeating:mixed,count:12))
+        for (width,height,font) in [(307.0,529.0,29.0),(365,525,22),(684,372,23),(977,638,24),(1130,742,18)] {
+            let layout = ReadingLayout(chapter:chapter,notes:[],preferences:ReaderPreferences(textSize:font),
+                                       size:CGSize(width:width,height:height))
+            let source = chapter.title + "\n" + chapter.content
+            var cursor = source.startIndex
+            for index in layout.ranges.indices {
+                let range = try XCTUnwrap(Range(layout.ranges[index],in:source))
+                XCTAssertEqual(range.lowerBound,cursor)
+                XCTAssertTrue(source.indices.contains(range.lowerBound))
+                cursor = range.upperBound
+                let page = layout.text(index)
+                XCTAssertEqual(page.string,String(source[range]))
+                for bounded in [false,true] {
+                    let view = UITextView(usingTextLayoutManager:false)
+                    if bounded {
+                        view.frame = CGRect(x:0,y:0,width:layout.columnWidth,height:height)
+                        view.isScrollEnabled = false
+                        view.isEditable = false
+                    }
+                    view.textContainerInset = .zero
+                    view.textContainer.lineFragmentPadding = 0
+                    view.attributedText = page
+                    let actual = view.sizeThatFits(CGSize(width:layout.columnWidth,height:10000)).height
+                    XCTAssertLessThanOrEqual(actual,height+1,"第 \(index+1) 栏，宽 \(layout.columnWidth)，有边界 \(bounded)")
+                }
+            }
+            XCTAssertEqual(cursor,source.endIndex)
+        }
+    }
+}
+
+extension BookParityTests {
+    @MainActor func testReplacingEditedEditionPreservesUTF16OffsetsAndRepeatedTitles() throws {
+        let library = LibraryStore(directoryOverride:directory)
+        let text = "很早以前，行人穿过山间的小路。🌧️ 云散月明，江上帆影正缓缓移向桥下。"
+        let mark = (text as NSString).range(of:"云散月明").location
+        let prelude = "修订版卷首语🌙\n"
+        let duplicate = Chapter(title:"尾声",content:"第二卷内容")
+        var first = BookRecord(title:"旧标题",author:"甲",fileType:.txt,category:"选读",
+                               chapters:[Chapter(title:"引言",content:"开头"),Chapter(title:"尾声",content:text),duplicate])
+        first.currentChapterIndex = 1
+        first.currentPageStartOffset = mark
+        first.bookmarks = [.init(chapterIndex:1,pageIndex:9,pageStartOffset:mark,chapterTitle:"尾声",summary:"云散月明")]
+        first.notes = [.init(chapterIndex:1,pageStartOffset:mark,chapterTitle:"尾声",selectedText:"云散月明",text:"批注"),
+                       .init(chapterIndex:2,pageStartOffset:0,chapterTitle:"尾声",selectedText:"第二卷",text:"批注二")]
+        first.originalData = Data(text.utf8)
+        try library.addDownloadedBook(first)
+        try library.commit()
+        var next = BookRecord(title:"新标题",author:"甲",fileType:.txt,
+            chapters:[Chapter(title:"卷首",content:"新序"),first.chapters[0],
+                      Chapter(title:"尾声",content:prelude+text),Chapter(title:"尾声",content:duplicate.content)])
+        next.originalData = Data((prelude+text).utf8)
+        XCTAssertTrue(library.rebind(first.id,to:next))
+        // Read directly from the on-disk library with no extra flush.
+        let reopened = LibraryStore(directoryOverride:directory)
+        let saved = try XCTUnwrap(reopened.book(id:first.id))
+        XCTAssertEqual(saved.title,first.title)
+        XCTAssertEqual(saved.category,first.category)
+        XCTAssertEqual(saved.currentChapterIndex,2)
+        XCTAssertEqual(saved.currentPageStartOffset,prelude.utf16.count + mark)
+        XCTAssertEqual(saved.bookmarks[0].pageIndex,0)
+        XCTAssertEqual(saved.bookmarks[0].pageStartOffset,saved.currentPageStartOffset)
+        XCTAssertEqual(saved.notes[0].pageStartOffset,saved.currentPageStartOffset)
+        XCTAssertEqual(saved.notes.map(\.chapterIndex),[2,3])
+        XCTAssertEqual(saved.notes.map(\.id),first.notes.map(\.id))
+        XCTAssertEqual(saved.originalData,next.originalData)
+        var invalid = next
+        invalid.chapters = []
+        XCTAssertFalse(library.rebind(first.id,to:invalid))
+        XCTAssertEqual(library.books.first?.chapters,next.chapters)
+    }
+}

@@ -82,21 +82,32 @@ struct MangaSourcesView: View {
     private func sourceList(_ wide: Bool) -> some View {
         Section {
             ForEach(store.providers) { source in
-                if wide {
-                    Button { selection = source.id } label: { caption(source) }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("sources.row." + source.id)
-                        .accessibilityAddTraits(source.id == chosen?.id ? .isSelected : [])
-                        .listRowBackground(source.id == chosen?.id ? Color.pine.opacity(0.12) : Color(uiColor:.secondarySystemGroupedBackground))
-                } else {
-                    DisclosureGroup(isExpanded:Binding(get:{ selection == source.id },set:{ expanded in
-                        if expanded { selection = source.id }
-                        else if selection == source.id { selection = nil }
-                    })) {
-                        options(source)
-                    } label: { caption(source) }
-                        .accessibilityIdentifier("sources.row." + source.id)
+                let active = wide ? source.id == chosen?.id : selection == source.id
+                // Keep the row and its settings as separate form elements.
+                // DisclosureGroup propagates its identifier to child controls
+                // when the system collapses a two-column layout on rotation.
+                Button {
+                    withAnimation(reduced ? nil : .easeInOut(duration:0.18)) {
+                        selection = !wide && active ? nil : source.id
+                    }
+                } label: {
+                    HStack {
+                        caption(source)
+                        if !wide {
+                            Image(systemName:"chevron.forward")
+                                .font(.caption.bold()).foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(active ? 90 : 0))
+                                .accessibilityHidden(true)
+                        }
+                    }.contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sources.row." + source.id)
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityValue(wide ? "" : active ? "已展开" : "已折叠")
+                .listRowBackground(active ? Color.pine.opacity(0.12) : Color(uiColor:.secondarySystemGroupedBackground))
+                .id(source.id)
+                if !wide && active { options(source) }
             }
         } header: { Text("漫画来源") } footer: {
             Text("聚合搜索仅向你明确选择的来源发送关键词。Pixiv 和 Kavita 单独浏览。")
@@ -107,12 +118,19 @@ struct MangaSourcesView: View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= ReaderWidth.split && !size.isAccessibilitySize
             HStack(alignment:.top,spacing:0) {
-                Form {
-                    links
-                    sourceList(wide)
-                    if !wide { settings }
+                ScrollViewReader { list in
+                    Form {
+                        links
+                        sourceList(wide)
+                        if !wide { settings }
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .task(id:wide) {
+                        guard let selection, store.provider(selection) != nil else { return }
+                        await Task.yield()
+                        if !Task.isCancelled { list.scrollTo(selection,anchor:.center) }
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
                 .frame(maxWidth:wide ? min(420,geometry.size.width * 0.4) : ReaderWidth.form)
                 if wide {
                     Form {

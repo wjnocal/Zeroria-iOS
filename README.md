@@ -1,13 +1,13 @@
 <p align="center">
   <img src="NovelReader/Assets.xcassets/AppIcon.appiconset/Ria.png" alt="Zeroria 应用图标" width="88">
 </p>
-<h1 align="center">Zeroria · iOS</h1>
-<p align="center">在 iPhone 上读 TXT 和 EPUB，换一台设备也能接着读。</p>
+<h1 align="center">Zeroria · Apple</h1>
+<p align="center">在 iPhone、iPad 和 Mac 上读小说与漫画，自选每台设备要同步的书。</p>
 <p align="center">
   <a href="#快速开始">快速开始</a> · <a href="#编译与安装">编译与安装</a> · <a href="#跨端同步与备份">同步与备份</a> · <a href="README.en.md">English</a>
 </p>
 
-Zeroria 是用 Swift 和 SwiftUI 编写的原生 iPhone 阅读器。导入本地书籍就能离线阅读，不必注册账号。想找下一本书时，可以浏览起点和番茄的公开榜单，再带着书名去「发现」选书源。
+Zeroria 是用 Swift 和 SwiftUI 编写的原生 Apple 阅读器。导入本地书籍就能离线阅读，不必注册账号。想找下一本书时，可以浏览起点和番茄的公开榜单，再带着书名去「发现」选书源。
 
 <p align="center">
   <img src="Docs/Preview/shelf.png" width="30%" alt="书架与内置试读作品">
@@ -38,26 +38,32 @@ Zeroria 是用 Swift 和 SwiftUI 编写的原生 iPhone 阅读器。导入本地
 
 下载可暂停、续传，首章就绪后即可开始阅读。iOS 会决定后台任务的运行时间；如果任务中断，请重新打开应用查看下载进度。第三方页面可能变化或暂时不可用，请仅访问、下载和导出你有权使用的内容。
 
+## 漫画与书源
+
+在书架上方切换「小说」和「漫画」。本地漫画支持 CBZ、ZIP、图片文件夹和图片版 EPUB。在线作品从「发现 → 搜漫画」进入，打开目录后可先试读，再收藏。MangaDex 提供在线阅读，Pixiv 提供公开全年龄作品。也可连接自己的 Komga 或 Kavita 书库。各来源的下载、导出和同步能力不同，以作品详情显示的选项为准。
+
+- **小说**　「我的 → 书源更新与检测」可以检测连接、查看可用规则、更新或回退。连续三次连接失败才提示暂时不可用。限流、登录和站点验证会单独提示。
+- **漫画**　「漫画书架 → ⋯ → 漫画源管理 → 漫画源更新与导入」支持官方目录、文件、粘贴和 HTTPS 订阅。默认手动检查。导入前请核对来源、域名和权限。若网络把站点解析到虚拟地址，应用可能拒绝访问。
+- **教程**　新用户先看主要入口，正文和漫画手势会在首次阅读时出现。老用户只看新增入口。在「书架 → ⋯ → 阅读指南」可用示例重播。
+- **平台差异**　Apple 版使用原生番茄下载。当前未集成 Tomato。离线和后台执行受设备空间、网络、站点授权及系统调度限制。
+
 ## 跨端同步与备份
 
-1. 首次同步前，在每台设备上分别导出备份。iOS 入口为「我的 → 导出 JSON 备份」。
-2. 在「我的 → WebDAV 同步」填写 HTTPS 服务地址、用户名和应用专用密码。各端使用同一账号和目录。
-3. 测试连接并保存，再点「立即双向同步」。确认书架与进度后，可按需开启前台自动同步。
-
-为兼容 [Android 版](https://github.com/wjnocal/Zeroria-Android) 和鸿蒙版，云端仍使用 `NovelReaderSync/manifest.json`。工程和部分内部目录也保留了旧名 `NovelReader`。无需手动改名或移动文件。
+1. 在每台设备的「我的」中分别导出 JSON 备份，另存重要原件。在「WebDAV 同步」中使用 HTTPS 地址、用户名和应用专用密码，点「验证并保存账号」。
+2. 从任一书架右上角「⋯ → 云端书架」进入。先预览，再决定是否「启用按书同步」。新设备从空书单开始，启用后保留本机书籍。设备间需使用同一账号和目录。
+3. 可以只上传或下载一次，也可持续同步。按书选择正文、进度、书签和批注。在「设备」中分配书籍。仅需独立副本时选「仅下载」。同一账号的设备仍可读取云端记录，书单不提供访问隔离。
+4. 原有整库同步使用 `NovelReaderSync/manifest.json`。按书同步使用独立的 v2 路径，启用后不再回写旧清单。需要旧书时从「管理」预览迁移。仍在旧版客户端上进行的修改不会自动转入 v2。
 
 > [!IMPORTANT]
-> 双向同步会传播删除操作。手动恢复 JSON 会替换本机书架，不是合并。JSON 不含 WebDAV 账号和密码，但包含书籍、阅读记录等个人数据，请勿公开上传。
+> 删除前请确认范围。恢复 JSON 会替换本机书架和进度，保留本机 WebDAV 连接。备份包含本地书籍及已保存的原件、书签、批注、足迹和排版。在线漫画收藏、站点登录、WebDAV 连接、下载队列和离线图不在 JSON 中。备份含个人数据，请妥善保管。
 
 ## 编译与安装
 
-面向 iPhone，最低支持 **iOS 17**。建议使用 Xcode 26 或更新版本，工程使用系统框架，不需要单独安装第三方依赖。
+最低部署目标为 iOS / iPadOS 17 和 macOS 14（Mac Catalyst）。使用 Xcode 26 或更新版本和系统框架，无需下载第三方依赖。
 
 1. 打开 [NovelReader.xcodeproj](NovelReader.xcodeproj)，选择 `NovelReader` Scheme。
-2. **模拟器**：选择已安装的 iPhone 模拟器，按 ⌘R 运行，无需填写开发团队。
-3. **真机**：在 Target → Signing & Capabilities 中启用自动签名，选择自己的 Team，并使用你有权签名的 Bundle Identifier。更换标识会创建一个独立安装，不会自动继承旧书架。若改了标识，请同步调整 [Info.plist](NovelReader/Info.plist) 和 [OnlineDownloadManager.swift](NovelReader/Store/OnlineDownloadManager.swift) 中的后台任务标识，保持两处一致。
-
-「我的」提供手动检查更新和默认开启的每日检查。检查会访问本仓库的 GitHub Releases，新版本提示可打开发布页或忽略该版本。
+2. 模拟器可选 iPhone 或 iPad。Mac 选择「My Mac (Mac Catalyst)」。按 ⌘R 运行。Mac 侧边栏和「阅读」菜单支持导入、查找、云端书架和下载管理，⌘1 到 ⌘5 切换主页面。
+3. 需要签名时选择自己的开发团队和可用的应用标识。后台任务标识随应用标识生成。独立预览可在构建时指定 `PARITY_SUFFIX=.appleparity`，不会继承日常安装的书库和凭据。验证升级时前后两版要保持标识和签名一致。
 
 仓库提供源码，不包含个人签名证书或描述文件。未签名的 IPA 不能直接安装到普通 iPhone 上；建议优先从 Xcode 编译并签名运行。
 
@@ -75,7 +81,7 @@ xcodebuild -project NovelReader.xcodeproj -scheme NovelReader \
 
 ## 数据与素材
 
-WebDAV 密码保存在本机钥匙串。使用搜书、榜单、在线封面匹配或下载时，应用会向相应第三方站点发送请求；部分书源使用 HTTP。同步会把书籍和阅读数据传到你指定的 WebDAV 服务器。
+WebDAV 密码优先保存在本机钥匙串。Mac 构建缺少钥匙串权限时，仅在支持安全隔区的设备上使用本机密封存储。使用搜书、榜单、在线封面匹配或下载时，应用会向相应第三方站点发送请求；部分书源使用 HTTP。同步会把书籍和阅读数据传到你指定的 WebDAV 服务器。
 
 Zeroria 是个人练习项目，并非起点或番茄的官方客户端。提交问题时，请先遮盖账号、服务器地址和个人阅读记录。
 

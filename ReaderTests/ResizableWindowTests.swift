@@ -134,3 +134,48 @@ extension WindowTests {
     }
     #endif
 }
+
+extension WindowTests {
+    func testSearchResultsKeepVisibleBookOnResize() async throws {
+        let session = Fixture.session()
+        defer { session.invalidateAndCancel(); Fixture.respond = nil }
+        let html = "<div id='checkform'><table>" + (1...80).map { i in
+            "<tr><td class='even'><a href='/work/\(i)'>溪山行旅图 · 第 \(i) 卷（插图增订纪念版，附校注与原文）</a></td><td></td><td>佚名</td></tr>"
+        }.joined() + "</table></div>"
+        Fixture.respond = { _ in (200,Data(html.utf8),0.05) }
+        let store = LibraryStore()
+        let updates = UpdateCenter()
+        let model = OnlineSearchModel(service: try OnlineBookService(session: session))
+        let window = UIWindow(windowScene:try scene())
+        let view = NavigationStack {
+            OnlineSearchView(searchRequest:.constant(nil),model:model,browse:{ _ in })
+        }.environmentObject(store).environmentObject(OnlineDownloadManager.shared).environmentObject(updates)
+        let host = UIHostingController(rootView:view)
+        window.rootViewController = host
+        window.windowLevel = .normal + 1
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil; model.reset() }
+        window.frame = CGRect(x:0,y:0,width:960,height:815)
+        model.search(keyword:"溪山",sourceIDs:["xbiqugu"],library:store,updates:updates)
+        for _ in 0..<100 where model.isSearching { try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertEqual(model.groupedResults.count,80)
+        try await Task.sleep(for:.milliseconds(600))
+        let results = try XCTUnwrap(host.view.descendants(of:UICollectionView.self).first {
+            (0..<$0.numberOfSections).map($0.numberOfItems(inSection:)).max() == 80
+        })
+        let section = try XCTUnwrap((0..<results.numberOfSections).first { results.numberOfItems(inSection:$0) == 80 })
+        let target = IndexPath(item:46,section:section)
+        results.scrollToItem(at:target,at:.centeredVertically,animated:false)
+        try await Task.sleep(for:.milliseconds(410))
+        for width in [960,475,683,1032,635] {
+            window.frame = CGRect(x:0,y:0,width:width,height:815)
+            try await Task.sleep(for:.milliseconds(460))
+            let visible = results.indexPathsForVisibleItems.filter { $0.section == section }.map(\.item).sorted()
+            print("PARITY_VISIBLE",width,visible)
+            XCTAssertTrue(visible.contains(target.item),"缩放宽度 \(width) 时当前作品离开视区")
+            try snapshot(window,"搜索定位-\(width)")
+        }
+        XCTAssertTrue(store.books.isEmpty)
+        XCTAssertEqual(model.groupedResults[46].results.first?.author,"佚名")
+    }
+}

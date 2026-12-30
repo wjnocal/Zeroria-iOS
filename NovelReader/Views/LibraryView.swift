@@ -8,6 +8,19 @@ private let importableBookTypes: [UTType] = [
 ]
 
 struct LibraryView: View {
+    var discover: () -> Void
+
+    var body: some View {
+        // Use the container's proposed width on the very first pass. Starting
+        // with a phone grid and recalculating every visible cover after layout
+        // makes wide windows redraw twice and shifts the scroll position.
+        GeometryReader { size in
+            LibraryShelf(shelfWidth:min(ReaderWidth.shelf,size.size.width),discover:discover)
+        }
+    }
+}
+
+private struct LibraryShelf: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ObservedObject private var mangaStore = MangaLibrary.shared
@@ -38,10 +51,19 @@ struct LibraryView: View {
     @AppStorage("library.comic.filter") private var comicFilter = "全部"
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.readerRequest) private var request
-    @State private var shelfWidth: CGFloat = 380
+    let shelfWidth: CGFloat
     private var listMode: Bool { comics ? comicList : novelList }
     private var sortRaw: String { comics ? comicSort : novelSort }
-    private var shelfBooks: [BookRecord] { library.books.filter { ($0.fileType == .comic) == comics } }
+    // Capture the current shelf once. Accessing SwiftUI preferences in the
+    // comparator would perform thousands of observable reads on a large shelf.
+    private var shelfBooks: [BookRecord] {
+        let isComic = comics
+        return library.books.filter { ($0.fileType == .comic) == isComic }
+    }
+    private var shelfIsEmpty: Bool {
+        let isComic = comics
+        return !library.books.contains { ($0.fileType == .comic) == isComic }
+    }
     private var filter: String {
         get { comics ? comicFilter : novelFilter }
         nonmutating set { if comics { comicFilter = newValue } else { novelFilter = newValue } }
@@ -81,12 +103,15 @@ struct LibraryView: View {
         return base + library.categories(comics: comics)
     }
     private var visible: [BookRecord] {
-        shelfBooks.filter { book in
+        let query = self.query
+        let filter = self.filter
+        let sort = LibrarySort(rawValue: sortRaw) ?? .recent
+        return shelfBooks.filter { book in
             (query.isEmpty || book.title.localizedCaseInsensitiveContains(query) || book.author.localizedCaseInsensitiveContains(query))
             && (filter == "全部" || filter == "在读" && book.finishedAt == nil || filter == "已读完" && book.finishedAt != nil || book.category == filter)
         }.sorted { a, b in
             if a.isPinned != b.isPinned { return a.isPinned }
-            switch LibrarySort(rawValue: sortRaw) ?? .recent {
+            switch sort {
             case .recent: return (a.lastReadAt ?? a.updatedAt) > (b.lastReadAt ?? b.updatedAt)
             case .created: return a.createdAt > b.createdAt
             case .title: return a.title.localizedStandardCompare(b.title) == .orderedAscending
@@ -94,7 +119,8 @@ struct LibraryView: View {
         }
     }
     private var featured: BookRecord? {
-        let options = shelfBooks.filter { $0.finishedAt == nil }
+        let isComic = comics
+        let options = library.books.lazy.filter { ($0.fileType == .comic) == isComic && $0.finishedAt == nil }
         return options.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
     }
 
@@ -117,18 +143,17 @@ struct LibraryView: View {
                 if comics && !managing && !mangaStore.books.isEmpty {
                     MangaShelf(query:query,list:listMode,columns:gridCount)
                 }
-                if shelfBooks.isEmpty && (!comics || mangaStore.books.isEmpty) {
+                if shelfIsEmpty && (!comics || mangaStore.books.isEmpty) {
                     if comics {
                         comicEntryPoints
                     } else { classics }
-                } else if !shelfBooks.isEmpty {
+                } else if !shelfIsEmpty {
                     collection
                 }
                 if !comics && !hideGuide && !managing && !searching { checklist }
             }
             .padding(.horizontal, 20).readingSurface(ReaderWidth.shelf).padding(.top, 12).padding(.bottom, 32)
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { shelfWidth = min(ReaderWidth.shelf, $0) }
         .task(id:request.wrappedValue?.id) {
             guard let next = request.wrappedValue, next.command.area == .shelf else { return }
             request.wrappedValue = nil
@@ -284,7 +309,7 @@ struct LibraryView: View {
                         Button("离线管理", systemImage: "arrow.down.circle") { openManga(.offline) }
                         Button("最近阅读", systemImage: "book.pages") { openManga(.history) }
                         comicDisplayMenu
-                        if !mangaStore.books.isEmpty || !shelfBooks.isEmpty {
+                        if !mangaStore.books.isEmpty || !shelfIsEmpty {
                             Button("搜索书架", systemImage: "magnifyingglass") { searching = true; focused = true }
                         }
                         Divider()
@@ -351,7 +376,7 @@ struct LibraryView: View {
             } label: {
                 RiverBanner {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(comics ? "翻开新故事" : shelfBooks.isEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
+                        Text(comics ? "翻开新故事" : shelfIsEmpty ? "开卷，入山海" : "再读一本").readingTitle(25)
                         Text(comics ? "搜索在线作品，或从右上角导入漫画" : "从文件添加 TXT 或 EPUB").font(.caption)
                         bannerAction(comics ? "搜漫画" : "导入书籍")
                     }
@@ -762,8 +787,8 @@ private struct BookDetailSheet: View {
             .alert("替换本书正文？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { new in
                 Button("取消", role: .cancel) {}
                 Button("确认替换", role: .destructive) {
-                    library.rebind(bookID, to: new)
-                    dismiss()
+                    if library.rebind(bookID,to:new) { dismiss() }
+                    else { failure = "未能替换，原书仍然保留。请检查剩余空间、文件及下载任务。" }
                 }
             } message: { new in
                 Text("新文件《\(new.title)》共 \(new.chapters.count) 章。将保留原书名、分类和批注，并解除在线书源绑定。若两版目录不同，定位可能有偏差。")

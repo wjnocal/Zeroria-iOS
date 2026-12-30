@@ -25,7 +25,14 @@ final class ReaderUITests: XCTestCase {
     }
 
     func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        #if targetEnvironment(simulator)
+        // A rotated simulator on iOS 26 may crop XCUIApplication.screenshot()
+        // to the pre-rotation coordinate space. Keep the entire test viewport.
+        let screenshot = XCUIScreen.main.screenshot()
+        #else
+        let screenshot = app.screenshot()
+        #endif
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -533,7 +540,7 @@ extension ReaderUITests {
         throw XCTSkip("Mac 另测文本选择")
         #else
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "在 iPad 宽屏验证双栏")
-        XCUIDevice.shared.orientation = .landscapeLeft
+        rotateAndSettle(.landscapeLeft)
         defer { XCUIDevice.shared.orientation = .portrait }
         let title = app.staticTexts["横江记"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout:8))
@@ -556,7 +563,7 @@ extension ReaderUITests {
         shot("右栏摘录")
         app.buttons["editor.save"].firstMatch.tap()
         XCTAssertTrue(quote.waitForNonExistence(timeout:6))
-        XCUIDevice.shared.orientation = .portrait
+        rotateAndSettle(.portrait)
         XCTAssertTrue(left.waitForExistence(timeout:6))
         shot("旋转重排")
         #endif
@@ -584,9 +591,31 @@ extension ReaderUITests {
 
 #if !targetEnvironment(macCatalyst)
 extension ReaderUITests {
+    /// The first accessibility snapshot after rotation can still use the old
+    /// bounds. Do not type or sample the transition curtain as a final layout.
+    private func rotateAndSettle(_ orientation: UIDeviceOrientation,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        XCUIDevice.shared.orientation = orientation
+        let until = Date().addingTimeInterval(7)
+        var last = CGRect.null
+        var stableSince = Date()
+        while Date() < until {
+            let rect = app.frame
+            if rect != last {
+                last = rect
+                stableSince = Date()
+            }
+            if rect.height > 0, rect.width > 0,
+               (rect.width > rect.height) == orientation.isLandscape,
+               Date().timeIntervalSince(stableSince) > 0.45 { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        }
+        XCTFail("旋转后窗口未稳定：\(last)", file:file, line:line)
+    }
+
     func testComicSourceRotation() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "在 iPad 上验证左右栏")
-        XCUIDevice.shared.orientation = .landscapeLeft
+        rotateAndSettle(.landscapeLeft)
         defer { XCUIDevice.shared.orientation = .portrait }
         let more = app.buttons["shelf.more"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout:8))
@@ -599,10 +628,13 @@ extension ReaderUITests {
         pixiv.tap()
         let toggle = app.switches["sources.enabled.pixiv"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout:5))
-        let state = toggle.value as? String
+        let state = try XCTUnwrap(toggle.value as? String)
+        XCTAssertTrue(pixiv.isSelected)
         shot("漫画源-横屏选择")
         for turn in [UIDeviceOrientation.portrait,.landscapeRight] {
-            XCUIDevice.shared.orientation = turn
+            rotateAndSettle(turn)
+            XCTAssertTrue(pixiv.waitForExistence(timeout:5))
+            XCTAssertTrue(pixiv.isSelected)
             XCTAssertTrue(toggle.waitForExistence(timeout:6))
             XCTAssertEqual(toggle.value as? String,state)
             XCTAssertTrue(toggle.isHittable)
@@ -620,13 +652,13 @@ extension ReaderUITests {
         box.typeText("spring")
         shot("搜索-旋转前")
         defer { XCUIDevice.shared.orientation = .portrait }
-        XCUIDevice.shared.orientation = .landscapeLeft
+        rotateAndSettle(.landscapeLeft)
         XCTAssertTrue(box.waitForExistence(timeout:5))
         XCTAssertEqual(box.value as? String,"spring")
         box.typeText(" 9")
         XCTAssertEqual(box.value as? String,"spring 9")
         shot("搜索-横屏保留焦点")
-        XCUIDevice.shared.orientation = .portrait
+        rotateAndSettle(.portrait)
         XCTAssertTrue(box.waitForExistence(timeout:5))
         XCTAssertEqual(box.value as? String,"spring 9")
         shot("搜索-返回竖屏")

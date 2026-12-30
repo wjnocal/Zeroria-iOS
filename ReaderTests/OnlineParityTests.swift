@@ -108,3 +108,61 @@ final class OnlineParityTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("目录")) }
     }
 }
+
+extension OnlineParityTests {
+    func testSearchBatchesKeepStableOrderAndFirstSource() throws {
+        let first = (1...100).map { index in
+            var match = result("\(index)")
+            match.author = ""
+            return match
+        }
+        var index = OnlineBookResultGroup.Batches()
+        index.append(first)
+        let order = index.rows.map(\.id)
+        for i in 2...32 {
+            let later = (1...100).reversed().map { number in
+                var match = result("\(number)")
+                match.bookName = "《\(match.bookName)》"
+                match.sourceID = "source\(i)"
+                match.author = "作者\(i)"
+                return match
+            }
+            index.append(later + [later[0]])
+            XCTAssertEqual(index.rows.map(\.id),order)
+            XCTAssertEqual(index.rows.first?.author,"作者2")
+            XCTAssertEqual(index.rows.last?.results.count,i)
+        }
+        XCTAssertEqual(index.rows.flatMap(\.results).count,3200)
+        XCTAssertEqual(index.rows.compactMap { $0.results.first },first)
+    }
+
+    @MainActor func testInterruptedSearchCannotPublishIntoNewQuery() async throws {
+        let session = Fixture.session()
+        defer { session.invalidateAndCancel(); Fixture.respond = nil }
+        let model = OnlineSearchModel(service:try OnlineBookService(session:session))
+        let store = LibraryStore(), updates = UpdateCenter()
+        let issued = expectation(description:"旧查询已发出")
+        Fixture.respond = { req in
+            if req.url?.path == "/modules/article/waps.php" {
+                issued.fulfill()
+                let html = "<div id='checkform'><table><tr><td class='even'><a href='/a'>不应出现</a></td><td></td><td>旧作者</td></tr></table></div>"
+                return (200,Data(html.utf8),1)
+            }
+            let html = "<div id='sitembox'><dl><dd><h3><a href='/b'>新查询</a></h3></dd></dl></div>"
+            return (200,Data(html.utf8),0.01)
+        }
+        model.search(keyword:"旧查询",sourceIDs:["xbiqugu"],library:store,updates:updates)
+        await fulfillment(of:[issued],timeout:6)
+        model.search(keyword:"新查询",sourceIDs:["shuhaige"],library:store,updates:updates)
+        for _ in 0..<100 where model.isSearching { try await Task.sleep(for:.milliseconds(100)) }
+        try await Task.sleep(for:.milliseconds(1150))
+        XCTAssertFalse(model.isSearching)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.failedSources.isEmpty)
+        XCTAssertEqual(model.groupedResults.map(\.title),["新查询"])
+        XCTAssertEqual(model.lastQuery,"新查询")
+        XCTAssertTrue(store.books.isEmpty)
+        model.reset()
+        XCTAssertTrue(model.groupedResults.isEmpty)
+    }
+}
