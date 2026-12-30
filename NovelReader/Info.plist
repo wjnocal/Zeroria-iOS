@@ -58,6 +58,8 @@
 			<key>public.filename-extension</key><array><string>cbz</string></array>
 		</dict>
 	</dict></array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.books</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
