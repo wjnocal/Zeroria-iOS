@@ -15,20 +15,38 @@ enum BookExport: String, CaseIterable, Identifiable {
     static func formats(for book: BookRecord) -> [Self] {
         let available = book.originalData?.isEmpty == false
         if book.fileType == .comic { return available ? [.comic, .md] : [.md] }
-        return (available ? [.original] : []) + [.txt, .epub, .md]
+        let readable: [Self] = book.chapters.isEmpty ? [] : [.txt,.epub]
+        return (available ? [.original] : []) + readable + [.md]
     }
 
     static func file(_ book: BookRecord, format: Self) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = book.title.components(separatedBy: CharacterSet(charactersIn: "/\\:\n")).joined(separator: "-")
-        let extensionName = format == .comic || format == .original ? book.exportExtension : format.rawValue
-        let url = folder.appendingPathComponent(String(name.prefix(64)) + "." + extensionName)
         if format == .comic || format == .original, book.originalData?.isEmpty != false {
             throw LibraryError.invalidEPUB("原始文件缺失，请先重新关联")
         }
-        try data(book, format: format).write(to: url, options: .atomic)
-        return url
+        if format == .txt || format == .epub, book.chapters.isEmpty {
+            throw LibraryError.invalidEPUB("还没有可以导出的章节")
+        }
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn:"/\\:"))
+        let clean = book.title.components(separatedBy:forbidden).joined(separator:"-")
+            .trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:".")))
+        // A single composed emoji can occupy many bytes on disk.
+        var name = ""
+        for character in clean {
+            guard name.utf8.count + character.utf8.count <= 216 else { break }
+            name.append(character)
+        }
+        if name.isEmpty { name = "未命名作品" }
+        let extensionName = format == .comic || format == .original ? book.exportExtension : format.rawValue
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = folder.appendingPathComponent(name + "." + extensionName)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            try data(book, format: format).write(to: url, options: .atomic)
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at:folder)
+            throw error
+        }
     }
 
     static func data(_ book: BookRecord, format: Self) -> Data {
@@ -61,9 +79,16 @@ enum BookExport: String, CaseIterable, Identifiable {
 
     private static func epubData(_ book: BookRecord) -> Data {
         func xml(_ text: String) -> String {
-            text.replacingOccurrences(of: #"[\x00-\x08\x0B\x0C\x0E-\x1F]"#, with: "", options: .regularExpression)
+            text.replacingOccurrences(of: #"[\x00-\x08\x0B\x0C\x0E-\x1F\x{FFFE}\x{FFFF}]"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+        }
+        func nonempty(_ text: String, fallback: String) -> String {
+            xml(text).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? fallback : text
+        }
+        func optionalMetadata(_ key:String,_ value:String) -> String {
+            let escaped = xml(value).trimmingCharacters(in:.whitespacesAndNewlines)
+            return escaped.isEmpty ? "" : "<dc:\(key)>\(escaped)</dc:\(key)>"
         }
         func page(_ title: String, _ content: String) -> Data {
             Data("""
@@ -78,19 +103,16 @@ enum BookExport: String, CaseIterable, Identifiable {
         ]
         var manifest = #"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#
         var spine = "", links = ""
-        if let cover = book.coverData {
-            let png = cover.starts(with: [137, 80, 78, 71])
-            let ext = png ? "png" : "jpeg"
-            if png || cover.starts(with: [255, 216]) {
-                entries.append(("cover.\(ext)", cover))
-                manifest += "<item id=\"cover\" href=\"cover.\(ext)\" media-type=\"image/\(ext)\" properties=\"cover-image\"/>"
-            }
+        if let cover = book.coverData, let ext = imageFormat(cover) {
+            entries.append(("cover.\(ext)", cover))
+            manifest += "<item id=\"cover\" href=\"cover.\(ext)\" media-type=\"image/\(ext)\" properties=\"cover-image\"/>"
         }
         let archive = book.fileType == .epub ? book.originalData.flatMap { try? ZIPArchive(data: $0) } : nil
         var assets = [String: String]()
         for (i, chapter) in book.chapters.enumerated() {
             let file = "c\(i).xhtml"
-            let heading = xml(chapter.title)
+            let chapterTitle = nonempty(chapter.title,fallback:"第\(i+1)章")
+            let heading = xml(chapterTitle)
             let text = chapter.content.hasPrefix(chapter.title + "\n") ? String(chapter.content.dropFirst(chapter.title.count)) : chapter.content
             var body = ""
             for (j, chunk) in text.components(separatedBy: "\u{fffc}").enumerated() {
@@ -107,7 +129,7 @@ enum BookExport: String, CaseIterable, Identifiable {
                 }
                 body += chunk.split(whereSeparator: \.isNewline).map { "<p>\(xml(String($0)))</p>" }.joined()
             }
-            entries.append((file, page(chapter.title, "<h1>\(heading)</h1>" + body)))
+            entries.append((file, page(chapterTitle, "<h1>\(heading)</h1>" + body)))
             manifest += "<item id=\"c\(i)\" href=\"\(file)\" media-type=\"application/xhtml+xml\"/>"
             spine += "<itemref idref=\"c\(i)\"/>"
             links += "<li><a href=\"\(file)\">\(heading)</a></li>"
@@ -118,9 +140,10 @@ enum BookExport: String, CaseIterable, Identifiable {
         <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
         <dc:identifier id="uid">urn:uuid:\(book.id)</dc:identifier><dc:language>zh</dc:language>
-        <dc:title>\(xml(book.title))</dc:title><dc:creator>\(xml(book.author))</dc:creator>
+        <dc:title>\(xml(nonempty(book.title,fallback:"未命名作品")))</dc:title>
+        \(optionalMetadata("creator",book.author))
         <dc:type>Text</dc:type>
-        <dc:description>\(xml(book.bookDescription))</dc:description>
+        \(optionalMetadata("description",book.bookDescription))
         <meta property="dcterms:modified">\(ISO8601DateFormatter().string(from: book.updatedAt))</meta>
         </metadata><manifest>\(manifest)</manifest><spine>\(spine)</spine></package>
         """

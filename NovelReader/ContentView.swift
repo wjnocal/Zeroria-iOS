@@ -1,20 +1,106 @@
 import SwiftUI
+import Combine
 
 struct PlazaSearch: Identifiable {
     let id = UUID()
     let title: String
 }
 
+/// A new window starts from the last shelf. An existing window keeps its own
+/// mode and filters, even when another one imports a book of a different type.
+@MainActor final class ShelfSelection: ObservableObject {
+    private let defaults: UserDefaults?
+    @Published var comics: Bool {
+        didSet { defaults?.set(comics,forKey:"library.comics") }
+    }
+    @Published var novelsFilter: String {
+        didSet { defaults?.set(novelsFilter,forKey:"library.novel.filter") }
+    }
+    @Published var comicsFilter: String {
+        didSet { defaults?.set(comicsFilter,forKey:"library.comic.filter") }
+    }
+
+    init(_ defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        comics = defaults?.bool(forKey:"library.comics") ?? false
+        novelsFilter = defaults?.string(forKey:"library.novel.filter") ?? "全部"
+        comicsFilter = defaults?.string(forKey:"library.comic.filter") ?? "全部"
+    }
+
+    func reveal(_ type: BookFileType) {
+        comics = type == .comic
+        if comics { comicsFilter = "全部" } else { novelsFilter = "全部" }
+    }
+}
+
+/// A separate navigation context for each scene. All scenes may read the same
+/// shelf, but a menu command or incoming document belongs to just one window.
+@MainActor final class ReaderWindowState: ObservableObject {
+    @Published var tab: Int
+    @Published var request: ReaderRequest?
+    @Published var panel: ReaderRequest?
+    let shelf: ShelfSelection
+
+    init(_ area: AppleArea = .shelf, defaults:UserDefaults? = nil) {
+        tab = area.id
+        shelf = ShelfSelection(defaults)
+    }
+
+    func open(_ action: LibraryCommand) {
+        guard panel == nil else { return }
+        let next = ReaderRequest(command:action)
+        if let area = action.area {
+            tab = area.id
+            if case .show = action { request = nil } else { request = next }
+        } else { panel = next }
+    }
+
+    func receive(_ url:URL, into library:LibraryStore) async -> BookFileType? {
+        guard url.isFileURL, let inserted = await library.importBooks(from:[url]) else { return nil }
+        shelf.reveal(inserted.fileType)
+        tab = AppleArea.shelf.id
+        request = nil
+        return inserted.fileType
+    }
+}
+
 struct ContentView: View {
+    @StateObject private var window = ReaderWindowState(defaults:NovelReaderApp.visualPreferences)
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var updates: UpdateCenter
+    @Environment(\.scenePhase) private var phase
+    @State private var windowID = UUID()
+    @State private var offer: BookUpdate?
+
+    private var availableOffer: UUID? {
+        guard phase == .active, window.panel == nil, updates.presentingWindow == nil else { return nil }
+        return updates.offers.first?.id
+    }
+
+    var body: some View {
+        // Register external file handling exactly once, on the SwiftUI scene.
+        ReadingWorkspace(window:window)
+            .onOpenURL { url in
+                Task { _ = await window.receive(url,into:library) }
+            }
+            .onChange(of:availableOffer,initial:true) { _, next in
+                if next != nil, offer == nil { offer = updates.beginOffer(in:windowID) }
+            }
+            .sheet(item:$offer,onDismiss:{ updates.endOffer(in:windowID,viewed:true) }) { book in
+                UpdatePrompt(offer:book,library:library,updates:updates)
+            }
+            .onDisappear { updates.endOffer(in:windowID,viewed:false) }
+    }
+}
+
+struct ReadingWorkspace: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var plazaSearch: PlazaSearch?
-    @State private var tab = 0
+    @ObservedObject private var window: ReaderWindowState
     @StateObject private var guide = ReadingGuide()
     private var displayedTab: Binding<Int> {
-        Binding(get:{ guide.current?.area.id ?? tab },set:{ if guide.current == nil { tab = $0 } })
+        Binding(get:{ guide.current?.area.id ?? window.tab },set:{ if guide.current == nil { window.tab = $0 } })
     }
-    @State private var request: ReaderRequest?
-    @State private var panel: ReaderRequest?
     @StateObject private var releases = AppUpdateChecker()
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
@@ -24,10 +110,10 @@ struct ContentView: View {
     @State private var manga: MangaRoute?
     private var isReading: Bool { activeBook != nil || manga != nil }
 
-    init() {}
+    init(window:ReaderWindowState) { self.window = window }
     #if DEBUG
     init(previewArea:AppleArea, previewGuide:ReadingGuide? = nil) {
-        _tab = State(initialValue:previewArea.id)
+        window = ReaderWindowState(previewArea)
         if let previewGuide { _guide = StateObject(wrappedValue:previewGuide) }
     }
     #endif
@@ -64,9 +150,9 @@ struct ContentView: View {
             }
         })
         .environment(\.runLibraryCommand,open)
-        .environment(\.readerRequest, $request)
+        .environment(\.readerRequest, $window.request)
         .environment(\.desktopBook, $activeBook)
-        .sheet(item:$panel) { item in
+        .sheet(item:$window.panel) { item in
             switch item.command {
             case .cloud: CloudSheet()
             case .downloads: OnlineDownloadsView()
@@ -82,36 +168,26 @@ struct ContentView: View {
         #endif
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 660, minHeight: 510)
-        .focusedSceneValue(\.libraryAction, SceneLibraryAction(enabled:!isReading && panel == nil && guide.current == nil, run:open))
+        .focusedSceneValue(\.libraryAction, SceneLibraryAction(enabled:!isReading && window.panel == nil && guide.current == nil, run:open))
         #endif
         .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
         .tint(Color.pine)
         .environmentObject(releases)
-        .task(id: phase) {
-            guard phase == .active, !ProcessInfo.processInfo.readerIsTesting else { return }
-            await SourceCatalog.novels.refresh(automatic: true)
-            await SourceCatalog.comics.refresh(automatic: true)
-            await ComicImports.shared.refreshSubscriptions()
-        }
     }
 
     private func open(_ action: LibraryCommand) {
-        guard !isReading, panel == nil, guide.current == nil else { return }
-        let next = ReaderRequest(command:action)
-        if let area = action.area {
-            tab = area.id
-            if case .show = action { request = nil } else { request = next }
-        } else { panel = next }
+        guard !isReading, guide.current == nil else { return }
+        window.open(action)
     }
 
     @ViewBuilder private func page(_ area: AppleArea) -> some View {
         switch area {
-        case .shelf: LibraryView { tab = 1 }
+        case .shelf: LibraryView(selection:window.shelf) { window.tab = AppleArea.find.id }
         case .find: DiscoveryView(searchRequest:$plazaSearch)
         case .plaza:
             PlazaView { title in
                 plazaSearch = PlazaSearch(title:title)
-                tab = 1
+                window.tab = AppleArea.find.id
             }
         case .stats: ReadingStatsView()
         case .profile: SettingsView()
@@ -163,19 +239,6 @@ struct ContentView: View {
             Button("稍后再说", role: .cancel) {}
         } message: { release in
             Text(String((release.body ?? "").prefix(480)))
-        }
-        .onOpenURL { url in
-            guard url.isFileURL else { return }
-            tab = 0
-            Task {
-                let first = library.books.first?.id
-                await library.importBooks(from: [url])
-                if let book = library.books.first, book.id != first {
-                    let comic = book.fileType == .comic
-                    UserDefaults.standard.set(comic, forKey: "library.comics")
-                    UserDefaults.standard.set("全部", forKey: comic ? "library.comic.filter" : "library.novel.filter")
-                }
-            }
         }
     }
 }

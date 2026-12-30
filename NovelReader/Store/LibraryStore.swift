@@ -161,10 +161,18 @@ final class LibraryStore: ObservableObject {
         archive.books.first { $0.id == id }
     }
 
-    func importBooks(from urls: [URL]) async {
-        guard !urls.isEmpty else { return }
+    private var importsInProgress = 0
+
+    @discardableResult
+    func importBooks(from urls: [URL]) async -> BookRecord? {
+        guard !urls.isEmpty else { return nil }
+        var lastImported: BookRecord?
+        importsInProgress += 1
         isImporting = true
-        defer { isImporting = false }
+        defer {
+            importsInProgress -= 1
+            isImporting = importsInProgress != 0
+        }
 
         for url in urls {
             do {
@@ -175,10 +183,12 @@ final class LibraryStore: ObservableObject {
                     throw LibraryError.duplicateBook(imported.title)
                 }
                 archive.books.insert(imported, at: 0)
+                lastImported = imported
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
+        return lastImported
     }
 
     @discardableResult
@@ -348,7 +358,12 @@ final class LibraryStore: ObservableObject {
 
     func categories(comics: Bool) -> [String] {
         let folders = folders(comics: comics)
-        let names = Set(books.filter { ($0.fileType == .comic) == comics }.map(\.category) + folders.map(\.name)).subtracting(["全部","在读","已读完",""])
+        var names = Set(folders.map(\.name))
+        let snapshot = books
+        for i in snapshot.indices where (snapshot[i].fileType == .comic) == comics {
+            names.insert(snapshot[i].category)
+        }
+        names.subtract(["全部","在读","已读完",""])
         return names.sorted { a,b in
             let x = folders.first { $0.name == a }?.pinnedAt
             let y = folders.first { $0.name == b }?.pinnedAt

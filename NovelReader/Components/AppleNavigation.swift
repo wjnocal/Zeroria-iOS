@@ -134,16 +134,63 @@ struct LibraryCommands: Commands {
     }
 }
 
+/// The system updates columnVisibility when it automatically collapses the
+/// split. Do not replace a wide window's sidebar preference with that value.
+struct DesktopSidebar {
+    struct Presentation: Equatable {
+        let isWide: Bool
+        let visibility: NavigationSplitViewVisibility
+    }
+
+    private var wide = NavigationSplitViewVisibility.all
+    private var compact = NavigationSplitViewVisibility.detailOnly
+    subscript(isWide: Bool) -> NavigationSplitViewVisibility {
+        get { isWide ? wide : compact }
+        set { if isWide { wide = newValue } else { compact = newValue } }
+    }
+}
+
 struct DesktopLibrary<Content: View>: View {
     @Binding var tab: Int
     let open: (LibraryCommand) -> Void
     @ViewBuilder var content: (AppleArea) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var visited = Set<Int>()
-    @State private var columns = NavigationSplitViewVisibility.all
+    @State private var visited: Set<Int>
+    @State private var columns = DesktopSidebar()
+    @State private var visibility = NavigationSplitViewVisibility.all
+    @State private var laidOutWide: Bool?
+
+    init(tab:Binding<Int>,open:@escaping (LibraryCommand) -> Void,@ViewBuilder content:@escaping (AppleArea) -> Content) {
+        _tab = tab
+        self.open = open
+        self.content = content
+        _visited = State(initialValue:[tab.wrappedValue])
+    }
 
     var body: some View {
-        NavigationSplitView(columnVisibility:$columns) {
+        GeometryReader { bounds in
+            let current = DesktopSidebar.Presentation(isWide:bounds.size.width >= ReaderWidth.split,
+                                                      visibility:visibility)
+            split.onChange(of:current) { previous, next in
+                // UIKit updates its binding before the new bounds arrive.
+                // Compare both in one layout pass so an automatic collapse
+                // cannot overwrite the user's previous choice.
+                if previous.isWide == next.isWide, laidOutWide == next.isWide {
+                    columns[next.isWide] = next.visibility
+                }
+            }
+            .task(id:current.isWide) {
+                laidOutWide = nil
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                visibility = columns[current.isWide]
+                laidOutWide = current.isWide
+            }
+        }
+    }
+
+    private var split: some View {
+        NavigationSplitView(columnVisibility:$visibility) {
             List(selection:Binding<Int?>(get:{ tab },set:{ value in
                 if let value { tab = value }
             })) {
@@ -176,7 +223,7 @@ struct DesktopLibrary<Content: View>: View {
                             .accessibilityHidden(tab != area.id)
                             .disabled(tab != area.id)
                             .zIndex(tab == area.id ? 1 : 0)
-                            .onAppear { visited.insert(area.id) }
+                            .onAppear { if !visited.contains(area.id) { visited.insert(area.id) } }
                     }
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.paper)

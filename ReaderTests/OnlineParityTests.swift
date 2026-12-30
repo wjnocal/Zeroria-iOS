@@ -8,6 +8,30 @@ final class OnlineParityTests: XCTestCase {
               category: "", latestChapter: "", lastUpdateTime: "", status: "", url: "https://example.org/book/\(value)")
     }
 
+    @MainActor func testOnlyOneWindowOwnsEachUpdate() throws {
+        let center = UpdateCenter()
+        let windows = (UUID(),UUID())
+        let detail = OnlineBookDetail(result:result("2"),source:.init(id:"sample",name:"测试",baseURL:"https://example.org/"),
+                                      title:"溪山",author:"读者",category:"",introduction:"",chapters:[])
+        let a = BookUpdate(id:UUID(),detail:detail,last:nil)
+        let b = BookUpdate(id:UUID(),detail:detail,last:nil)
+        center.offers = [a,b]
+        XCTAssertEqual(center.beginOffer(in:windows.0)?.id,a.id)
+        XCTAssertNil(center.beginOffer(in:windows.1))
+        center.endOffer(in:windows.1,viewed:true)
+        XCTAssertEqual(center.offers.count,2)
+        center.endOffer(in:windows.0,viewed:false)
+        XCTAssertEqual(center.beginOffer(in:windows.1)?.id,a.id)
+        // A button already accepted the first offer before its sheet finishes.
+        center.offers.removeAll { $0.id == a.id }
+        center.endOffer(in:windows.1,viewed:true)
+        XCTAssertEqual(center.offers.map(\.id),[b.id])
+        XCTAssertEqual(center.beginOffer(in:windows.0)?.id,b.id)
+        center.endOffer(in:windows.0,viewed:true)
+        XCTAssertNil(center.presentingWindow)
+        XCTAssertTrue(center.offers.isEmpty)
+    }
+
     func testRecentShelfIsLocalBoundedAndResolvesByURL() throws {
         var bytes = Data()
         let ref = OnlineChapterReference(title: "第一章", url: "https://example.org/1")

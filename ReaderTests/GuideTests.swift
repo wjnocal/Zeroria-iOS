@@ -123,7 +123,7 @@ extension WindowTests {
     func testNativeAreas() async throws {
         let store = LibraryStore()
         for area in AppleArea.allCases {
-            try await render(ContentView(previewArea:area).environmentObject(store)
+            try await render(ReadingWorkspace(previewArea:area).environmentObject(store)
                 .environmentObject(OnlineDownloadManager.shared).environmentObject(UpdateCenter()).tint(Color.pine),
                 name:"主栏目-" + area.title,settle:0.57)
         }
@@ -134,7 +134,7 @@ extension WindowTests {
         let guide = ReadingGuide()
         for (i,step) in [GuideStep.navigation,.comics,.sources,.cloud,.install,.account,.menu,.typography,.thumbnails].enumerated() {
             guide.replay([step])
-            let sample = ContentView(previewArea:.shelf,previewGuide:guide)
+            let sample = ReadingWorkspace(previewArea:.shelf,previewGuide:guide)
                 .environmentObject(store).environmentObject(OnlineDownloadManager.shared).environmentObject(UpdateCenter()).tint(Color.pine)
             try await render(sample.preferredColorScheme(i % 2 == 1 ? .dark : .light),name:"教程-" + step.id,settle:0.58)
         }

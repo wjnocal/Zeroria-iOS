@@ -50,7 +50,10 @@ final class BookParityTests: XCTestCase {
     }
 
     @MainActor func testOfflineIllustrationsAndExactOriginal() throws {
-        let cover = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 36)).pngData { _ in }
+        let cover = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 36)).pngData { context in
+            UIColor.systemIndigo.setFill()
+            context.fill(CGRect(x:0,y:0,width:24,height:36))
+        }
         let art = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 45)).pngData { ctx in
             UIColor.red.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 25, height: 30))
@@ -75,6 +78,7 @@ final class BookParityTests: XCTestCase {
         XCTAssertEqual(try zip.data(for: "cover.png"), cover)
         let opf = String(decoding: try XCTUnwrap(zip.data(for: "book.opf")), as: UTF8.self)
         XCTAssertTrue(opf.contains("<itemref idref=\"c0\"/><itemref idref=\"c1\"/>"))
+        XCTAssertFalse(opf.contains("<dc:description></dc:description>"))
         let second = try EPUBParser.parse(data: rebuilt, fallbackTitle: "测试")
         XCTAssertEqual(second.chapters.map(\.title), ["同标题","同标题"])
         let image = try XCTUnwrap(second.chapters.first?.images?.first)
@@ -253,5 +257,91 @@ extension BookParityTests {
         invalid.chapters = []
         XCTAssertFalse(library.rebind(first.id,to:invalid))
         XCTAssertEqual(library.books.first?.chapters,next.chapters)
+    }
+}
+
+extension BookParityTests {
+    @MainActor func testShelfSnapshotAndStableSortDuringReplacement() {
+        let epoch = Date(timeIntervalSince1970:1_700_000_000)
+        var backing = [BookRecord]()
+        for n in 0..<1000 {
+            var book = BookRecord(title:"旅行 \(n + 1)",author:n == 4 ? "Li Mei" : "林清",
+                                  fileType:n % 3 == 0 ? .comic : .txt,chapters:[Chapter(title:"一",content:"春江")])
+            book.category = n == 1 || n == 4 ? "随笔" : "未分类"
+            book.isPinned = n == 2 || n == 4
+            book.createdAt = epoch.addingTimeInterval(Double(1000-n))
+            book.updatedAt = epoch
+            book.lastReadAt = epoch.addingTimeInterval(Double(n / 25))
+            if n >= 900 { book.finishedAt = epoch }
+            backing.append(book)
+        }
+        let snapshot = ShelfOrder(backing,comics:false,filter:"全部",query:"",sort:.recent)
+        XCTAssertEqual(snapshot.entries.count,666)
+        XCTAssertEqual(snapshot.entries.prefix(3).map(\.id),[backing[2].id,backing[4].id,backing[976].id])
+        let byTitle = ShelfOrder(backing,comics:false,filter:"全部",query:"",sort:.title)
+        XCTAssertEqual(byTitle.entries.prefix(4).map { byTitle[$0].title },["旅行 3","旅行 5","旅行 2","旅行 6"])
+        let byDate = ShelfOrder(backing,comics:true,filter:"已读完",query:"",sort:.created)
+        XCTAssertEqual(byDate.entries.count,34)
+        XCTAssertEqual(byDate.entries.first?.id,backing[900].id)
+        XCTAssertEqual(ShelfOrder.featured(backing,comics:false)?.id,backing[875].id)
+        XCTAssertEqual(ShelfOrder.featured(backing,comics:true)?.id,backing[876].id)
+        let matching = ShelfOrder(backing,comics:false,filter:"随笔",query:"li mei",sort:.recent)
+        XCTAssertEqual(matching.entries.map(\.id),[backing[4].id])
+        let novels = ShelfOrder(backing,comics:false,filter:"在读",query:"",sort:.recent)
+        XCTAssertEqual(novels.entries.count,600)
+        let unchanged = backing[4].id
+        backing.removeAll()
+        XCTAssertEqual(snapshot[snapshot.entries[1]].id,unchanged)
+        XCTAssertEqual(snapshot[snapshot.entries[1]].title,"旅行 5")
+    }
+}
+
+extension BookParityTests {
+    func testInteroperableEPUBMetadataAndExportFileNames() throws {
+        let chapter = Chapter(title:" \u{1}\n",content:"夜色 🌙 甲 & 乙 <丙> \u{ffff}\u{1}")
+        var book = BookRecord(title:"\u{1}\u{fffe}",author:" \n",fileType:.epub,chapters:[chapter])
+        book.bookDescription = "\u{1}\u{ffff} \r\n"
+        func text(_ file:String,_ zip:ZIPArchive) throws -> String {
+            String(decoding:try XCTUnwrap(zip.data(for:file)),as:UTF8.self)
+        }
+        let first = BookExport.data(book,format:.epub)
+        let zip = try ZIPArchive(data:first)
+        let opf = try text("book.opf",zip)
+        XCTAssertTrue(opf.contains("<dc:title>未命名作品</dc:title>"))
+        XCTAssertFalse(opf.contains("<dc:creator>"))
+        XCTAssertFalse(opf.contains("<dc:description>"))
+        let body = try text("c0.xhtml",zip)
+        XCTAssertTrue(body.contains("<h1>第1章</h1>"))
+        XCTAssertTrue(body.contains("夜色 🌙 甲 &amp; 乙 &lt;丙&gt;"))
+        XCTAssertFalse(body.contains("\u{ffff}"))
+        XCTAssertTrue(try text("nav.xhtml",zip).contains("第1章"))
+        let sample = XCTAttachment(data:first,uniformTypeIdentifier:"org.idpf.epub-container")
+        sample.name = "empty-metadata.epub"
+        sample.lifetime = .keepAlways
+        add(sample)
+
+        book.title = "../\\:\u{0}" + String(repeating:"🌙👨‍👧",count:130)
+        book.author = "山 & 海"
+        book.bookDescription = "《月色》<插图本>"
+        let gif = try XCTUnwrap(Data(base64Encoded:"R0lGODlhAQABAIAAAAD/AP///ywAAAAAAQABAAACAkQBADs="))
+        book.coverData = gif
+        let exported = try BookExport.file(book,format:.epub)
+        defer { try? FileManager.default.removeItem(at:exported.deletingLastPathComponent()) }
+        XCTAssertLessThan(exported.lastPathComponent.utf8.count,255)
+        XCTAssertFalse(exported.lastPathComponent.hasPrefix("."))
+        XCTAssertFalse(exported.lastPathComponent.contains("/"))
+        let gifArchive = try ZIPArchive(data:Data(contentsOf:exported))
+        let metadata = try text("book.opf",gifArchive)
+        XCTAssertTrue(metadata.contains("<dc:creator>山 &amp; 海</dc:creator>"))
+        XCTAssertTrue(metadata.contains("<dc:description>《月色》&lt;插图本&gt;</dc:description>"))
+        XCTAssertTrue(metadata.contains("media-type=\"image/gif\""))
+        XCTAssertEqual(try gifArchive.data(for:"cover.gif"),gif)
+        let withCover = XCTAttachment(data:try Data(contentsOf:exported),uniformTypeIdentifier:"org.idpf.epub-container")
+        withCover.name = "gif-cover.epub"
+        withCover.lifetime = .keepAlways
+        add(withCover)
+        book.chapters = []
+        XCTAssertFalse(BookExport.formats(for:book).contains(.epub))
+        XCTAssertThrowsError(try BookExport.file(book,format:.epub))
     }
 }

@@ -71,7 +71,7 @@ extension WindowTests {
         let state = ReadingGuide()
         state.replay([.comics,.cloud])
         let store = LibraryStore()
-        let root = ContentView(previewArea:.shelf,previewGuide:state).environmentObject(store)
+        let root = ReadingWorkspace(previewArea:.shelf,previewGuide:state).environmentObject(store)
             .environmentObject(OnlineDownloadManager.shared).environmentObject(UpdateCenter())
         let host = UIHostingController(rootView:root)
         window.rootViewController = host
@@ -103,10 +103,16 @@ extension WindowTests {
         try await Task.sleep(for:.milliseconds(650))
         let original = system.effectiveGeometry.systemFrame
         let window = try XCTUnwrap(system.keyWindow ?? system.windows.first)
+        func columns(in parent:UIViewController?) -> UISplitViewController? {
+            guard let parent else { return nil }
+            if let split = parent as? UISplitViewController { return split }
+            return parent.children.compactMap { columns(in:$0) }.first
+        }
         let scale = original.width / max(1, window.bounds.width)
         let minimum = system.sizeRestrictions?.minimumSize ?? CGSize(width:660,height:551)
         let sizes: [CGSize] = [CGSize(width:ceil(minimum.width * scale), height:ceil(minimum.height * scale)),
                                CGSize(width:850,height:595), original.size]
+        print("PARITY_MULTI",UIApplication.shared.supportsMultipleScenes)
         print("PARITY_SCENE initial",original,system.sizeRestrictions?.minimumSize ?? .zero,system.isFullScreen)
         var widths = [Int]()
         defer {
@@ -129,6 +135,16 @@ extension WindowTests {
             XCTAssertTrue(actual.width > 0 && actual.height > 0)
             if index == 0 { XCTAssertEqual(window.frame.width,minimum.width,accuracy:12) }
             try snapshot(window,"Mac 窗口-\(index + 1)")
+            let split = try XCTUnwrap(columns(in:window.rootViewController))
+            let sidebar = split.viewController(for:.primary)?.viewIfLoaded
+            let occupied = sidebar.flatMap { view in
+                view.window.map { view.convert(view.bounds,to:$0).intersection($0.bounds).width }
+            } ?? 0
+            print("PARITY_DISPLAY_MODE",split.displayMode.rawValue,split.isCollapsed,occupied)
+            if window.frame.width > ReaderWidth.split + 40 {
+                XCTAssertFalse(split.isCollapsed)
+                XCTAssertGreaterThan(occupied,130,"放大窗口后应恢复可见的侧边栏")
+            }
         }
         XCTAssertGreaterThan((widths.max() ?? 0) - (widths.min() ?? 0),150)
     }
@@ -179,3 +195,52 @@ extension WindowTests {
         XCTAssertEqual(model.groupedResults[46].results.first?.author,"佚名")
     }
 }
+
+#if targetEnvironment(macCatalyst)
+extension WindowTests {
+    func testDesktopSidebarTracksWideAndCompactChoicesSeparately() {
+        var sidebar = DesktopSidebar()
+        XCTAssertEqual(sidebar[true], .all)
+        XCTAssertEqual(sidebar[false], .detailOnly)
+        sidebar[true] = .detailOnly
+        sidebar[false] = .all
+        XCTAssertEqual(sidebar[true], .detailOnly)
+        sidebar[true] = .all
+        sidebar[false] = .detailOnly
+        XCTAssertEqual(sidebar[true], .all)
+    }
+
+    func testDesktopCommandsOpenActiveFields() async throws {
+        let window = UIWindow(windowScene:try scene())
+        let previous = window.windowScene?.keyWindow
+        let navigation = ReaderWindowState()
+        let store = LibraryStore()
+        let root = ReadingWorkspace(window:navigation)
+            .environmentObject(store)
+            .environmentObject(OnlineDownloadManager.shared)
+            .environmentObject(UpdateCenter())
+        let host = UIHostingController(rootView:root)
+        window.rootViewController = host
+        window.windowLevel = .normal + 1
+        window.makeKeyAndVisible()
+        defer { window.endEditing(true); window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        try await Task.sleep(for:.milliseconds(500))
+        for (key,name) in [(LibraryCommand.searchShelf,"书架查找"),(.novelSearch,"在线搜书"),(.mangaSearch,"搜漫画")] {
+            navigation.open(key)
+            for _ in 0..<45 {
+                try await Task.sleep(for:.milliseconds(100))
+                if navigation.request == nil && host.view.descendants(of:UITextField.self).contains(where:\.isFirstResponder) { break }
+            }
+            try await Task.sleep(for:.milliseconds(420))
+            XCTAssertNil(navigation.request)
+            let field = try XCTUnwrap(host.view.descendants(of:UITextField.self).first(where:\.isFirstResponder),name)
+            XCTAssertTrue(field.isEnabled)
+            field.insertText("春江")
+            XCTAssertEqual(field.text,"春江")
+            try snapshot(window,"Mac 菜单-" + name)
+            window.endEditing(true)
+        }
+        XCTAssertTrue(store.books.isEmpty)
+    }
+}
+#endif

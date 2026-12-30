@@ -101,6 +101,25 @@ struct BookUpdate: Identifiable {
 
 @MainActor final class UpdateCenter: ObservableObject {
     @Published var offers = [BookUpdate]()
+    /// One sheet owns one offer. SwiftUI can dismiss it after the button
+    /// already removed that book, so never drop an arbitrary next element.
+    @Published private(set) var presentingWindow: UUID?
+    private var presentedBook: UUID?
+
+    func beginOffer(in window: UUID) -> BookUpdate? {
+        guard presentingWindow == nil, let offer = offers.first else { return nil }
+        presentedBook = offer.id
+        presentingWindow = window
+        return offer
+    }
+
+    func endOffer(in window: UUID, viewed: Bool) {
+        guard presentingWindow == window else { return }
+        if viewed, let id = presentedBook { offers.removeAll { $0.id == id } }
+        presentedBook = nil
+        presentingWindow = nil
+    }
+
     @Published var status = [String: String]()
     private var lastCheck: Date?
     private var checking = Set<UUID>()

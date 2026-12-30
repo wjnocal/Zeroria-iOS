@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UIKit
+import Combine
 
 extension ProcessInfo {
     var readerIsTesting: Bool {
@@ -34,10 +35,56 @@ final class NovelReaderAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+/// The app phase reflects *all* connected scenes. Opening a second window
+/// must not add a second cloud sync timer or restart a suspended download.
+@MainActor final class ReadingActivity: ObservableObject {
+    private var phase: ScenePhase?
+    private var work = [Task<Void,Never>]()
+
+    func transition(to next: ScenePhase, library:LibraryStore,
+                    downloads:OnlineDownloadManager, updates:UpdateCenter) {
+        guard next != phase else { return }
+        if phase == nil { downloads.attach(library:library) }
+        phase = next
+        work.forEach { $0.cancel() }
+        work.removeAll()
+        library.cloud.foreground = next == .active
+        switch next {
+        case .active:
+            downloads.foreground()
+            guard !ProcessInfo.processInfo.readerIsTesting else { return }
+            work = [
+                Task { await updates.monitor(library) },
+                Task {
+                    while !Task.isCancelled {
+                        if library.cloud.automatic { await library.sync(automatic:true) }
+                        guard !Task.isCancelled else { break }
+                        library.queueMissingCovers(library.books)
+                        await MangaLibrary.shared.scheduledCheck()
+                        try? await Task.sleep(for:.seconds(900))
+                    }
+                },
+                Task {
+                    await SourceCatalog.novels.refresh(automatic:true)
+                    guard !Task.isCancelled else { return }
+                    await SourceCatalog.comics.refresh(automatic:true)
+                    guard !Task.isCancelled else { return }
+                    await ComicImports.shared.refreshSubscriptions()
+                }
+            ]
+        case .background:
+            downloads.background()
+            library.flush()
+        default: break
+        }
+    }
+}
+
 @main
 struct NovelReaderApp: App {
     @UIApplicationDelegateAdaptor(NovelReaderAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var phase
+    @StateObject private var activity = ReadingActivity()
     @StateObject private var updates = UpdateCenter()
     @StateObject private var library = LibraryStore()
     @StateObject private var downloads = OnlineDownloadManager.shared
@@ -45,13 +92,15 @@ struct NovelReaderApp: App {
     #if DEBUG
     // Seed a writable test preference. Launch arguments in NSArgumentDomain
     // would permanently override subsequent changes made by the shelf picker.
-    private static let visualPreferences: UserDefaults = {
+    static let visualPreferences: UserDefaults = {
         let info = ProcessInfo.processInfo
         guard info.arguments.contains("-ReaderUITest"),
               let suite = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "Reader") + ".ui-test") else { return .standard }
         suite.set(info.arguments.contains("-StartComics"), forKey: "library.comics")
         return suite
     }()
+    #else
+    static let visualPreferences = UserDefaults.standard
     #endif
 
     var body: some Scene {
@@ -63,37 +112,15 @@ struct NovelReaderApp: App {
                 .environmentObject(library)
                 .environmentObject(downloads)
                 .environmentObject(updates)
-                .task { downloads.attach(library: library) }
-                .task(id: phase) {
-                    guard phase == .active, !ProcessInfo.processInfo.readerIsTesting else { return }
-                    while !Task.isCancelled {
-                        if library.cloud.automatic { await library.sync(automatic: true) }
-                        library.queueMissingCovers(library.books)
-                        await MangaLibrary.shared.scheduledCheck()
-                        try? await Task.sleep(for: .seconds(900))
-                    }
-                }
-                .task(id: phase) {
-                    library.cloud.foreground = phase == .active
-                    switch phase {
-                    case .active:
-                        downloads.foreground()
-                        if !ProcessInfo.processInfo.readerIsTesting { await updates.monitor(library) }
-                    case .background:
-                        downloads.background()
-                        library.flush()
-                    default: break
-                    }
-                }
-                .sheet(item: Binding(get: { updates.offers.first }, set: { if $0 == nil && !updates.offers.isEmpty { updates.offers.removeFirst() } })) { offer in
-                    UpdatePrompt(offer: offer, library: library, updates: updates)
-                }
         }
 #if targetEnvironment(macCatalyst)
         .defaultSize(width: 1180, height: 780)
         .windowResizability(.contentMinSize)
         .commands { LibraryCommands() }
 #endif
+        .onChange(of:phase,initial:true) { _, next in
+            activity.transition(to:next,library:library,downloads:downloads,updates:updates)
+        }
     }
 }
 

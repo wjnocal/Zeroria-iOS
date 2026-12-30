@@ -8,6 +8,7 @@ private let importableBookTypes: [UTType] = [
 ]
 
 struct LibraryView: View {
+    var selection = ShelfSelection()
     var discover: () -> Void
 
     var body: some View {
@@ -15,7 +16,7 @@ struct LibraryView: View {
         // with a phone grid and recalculating every visible cover after layout
         // makes wide windows redraw twice and shifts the scroll position.
         GeometryReader { size in
-            LibraryShelf(shelfWidth:min(ReaderWidth.shelf,size.size.width),discover:discover)
+            LibraryShelf(selection:selection,shelfWidth:min(ReaderWidth.shelf,size.size.width),discover:discover)
         }
     }
 }
@@ -25,14 +26,14 @@ private struct LibraryShelf: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ObservedObject private var mangaStore = MangaLibrary.shared
     @Environment(\.openManga) private var openManga
-    @AppStorage("library.comics") private var savedComics = false
+    @ObservedObject var selection: ShelfSelection
     @Environment(\.guideFocus) private var guide
     @AppStorage("library.tablet.comicColumns") private var tabletColumns = 0
     @AppStorage("library.phone.comicColumns") private var phoneColumns = 0
     @AppStorage("library.tablet.comicList") private var tabletList = false
     private var comics: Bool {
-        get { guide?.step.comicShelf ?? savedComics }
-        nonmutating set { savedComics = newValue }
+        get { guide?.step.comicShelf ?? selection.comics }
+        nonmutating set { selection.comics = newValue }
     }
     private var comicList: Bool {
         get { ReaderWidth.largeDevice ? tabletList : phoneList }
@@ -47,8 +48,6 @@ private struct LibraryShelf: View {
     @AppStorage("library.comicList") private var phoneList = false
     @AppStorage("library.sort") private var novelSort = LibrarySort.recent.rawValue
     @AppStorage("library.comicSort") private var comicSort = LibrarySort.recent.rawValue
-    @AppStorage("library.novel.filter") private var novelFilter = "全部"
-    @AppStorage("library.comic.filter") private var comicFilter = "全部"
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.readerRequest) private var request
     let shelfWidth: CGFloat
@@ -65,8 +64,8 @@ private struct LibraryShelf: View {
         return !library.books.contains { ($0.fileType == .comic) == isComic }
     }
     private var filter: String {
-        get { comics ? comicFilter : novelFilter }
-        nonmutating set { if comics { comicFilter = newValue } else { novelFilter = newValue } }
+        get { comics ? selection.comicsFilter : selection.novelsFilter }
+        nonmutating set { if comics { selection.comicsFilter = newValue } else { selection.novelsFilter = newValue } }
     }
     private var gridCount: Int {
         if listMode || typeSize.isAccessibilitySize { return 1 }
@@ -102,27 +101,10 @@ private struct LibraryShelf: View {
         let base = ["全部", "在读", "已读完"]
         return base + library.categories(comics: comics)
     }
-    private var visible: [BookRecord] {
-        let query = self.query
-        let filter = self.filter
-        let sort = LibrarySort(rawValue: sortRaw) ?? .recent
-        return shelfBooks.filter { book in
-            (query.isEmpty || book.title.localizedCaseInsensitiveContains(query) || book.author.localizedCaseInsensitiveContains(query))
-            && (filter == "全部" || filter == "在读" && book.finishedAt == nil || filter == "已读完" && book.finishedAt != nil || book.category == filter)
-        }.sorted { a, b in
-            if a.isPinned != b.isPinned { return a.isPinned }
-            switch sort {
-            case .recent: return (a.lastReadAt ?? a.updatedAt) > (b.lastReadAt ?? b.updatedAt)
-            case .created: return a.createdAt > b.createdAt
-            case .title: return a.title.localizedStandardCompare(b.title) == .orderedAscending
-            }
-        }
+    private var visible: ShelfOrder {
+        ShelfOrder(library.books, comics:comics, filter:filter, query:query, sort:LibrarySort(rawValue:sortRaw) ?? .recent)
     }
-    private var featured: BookRecord? {
-        let isComic = comics
-        let options = library.books.lazy.filter { ($0.fileType == .comic) == isComic && $0.finishedAt == nil }
-        return options.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
-    }
+    private var featured: BookRecord? { ShelfOrder.featured(library.books,comics:comics) }
 
     var body: some View {
         ScrollView {
@@ -185,13 +167,9 @@ private struct LibraryShelf: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: importableBookTypes, allowsMultipleSelection: true) { result in
             do {
                 let urls = try result.get()
-                filter = "全部"
                 Task {
-                    let first = library.books.first?.id
-                    await library.importBooks(from: urls)
-                    if let inserted = library.books.first, inserted.id != first {
-                        comics = inserted.fileType == .comic
-                        filter = "全部"
+                    if let inserted = await library.importBooks(from: urls) {
+                        selection.reveal(inserted.fileType)
                     }
                 }
             } catch { library.errorMessage = error.localizedDescription }
@@ -276,7 +254,7 @@ private struct LibraryShelf: View {
                 Spacer(minLength:0)
             }
             if managing {
-                Button("全选") { selected = Set(visible.map(\.id)) }
+                Button("全选") { selected = Set(visible.entries.map(\.id)) }
                 Button("完成") { endSelection() }
             } else {
                 if comics {
@@ -498,12 +476,13 @@ private struct LibraryShelf: View {
                 }.accessibilityLabel("排序与管理")
             }
             let books = visible
-            if books.isEmpty {
+            if books.entries.isEmpty {
                 ContentUnavailableView("没有匹配的书", systemImage: "books.vertical")
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 17), count: gridCount),
                           alignment: .leading, spacing: 22) {
-                    ForEach(books) { book in
+                    ForEach(books.entries) { entry in
+                        let book = books[entry]
                         Button {
                             if managing {
                                 if !selected.insert(book.id).inserted { selected.remove(book.id) }

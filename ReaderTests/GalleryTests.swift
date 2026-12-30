@@ -70,16 +70,16 @@ extension WindowTests {
             if width < 660 { continue }
             #endif
             let key = "\(width)×\(height)"
-            try await gallery(ContentView(previewArea: .shelf), "缩放书架-" + key, store, size: size)
+            try await gallery(ReadingWorkspace(previewArea: .shelf), "缩放书架-" + key, store, size: size)
             try await gallery(MangaFlow(root: .sources, close: {}), "来源布局-" + key, store, size: size, dark: true)
         }
         for area in [AppleArea.shelf,.find,.stats,.profile] {
-            try await gallery(ContentView(previewArea: area), "大字-" + area.title, store, dark: true, type: .accessibility2)
+            try await gallery(ReadingWorkspace(previewArea: area), "大字-" + area.title, store, dark: true, type: .accessibility2)
         }
         try await gallery(GuideView(), "大字-帮助", store, dark: true, type: .accessibility2)
         let demo = ReadingGuide()
         demo.replay([.comics])
-        try await gallery(ContentView(previewArea: .shelf, previewGuide: demo), "大字-浮层", store,
+        try await gallery(ReadingWorkspace(previewArea: .shelf, previewGuide: demo), "大字-浮层", store,
                           dark: true, type: .accessibility2)
         XCTAssertEqual(store.books.map(\.id), before)
         XCTAssertTrue(store.archive.readingEvents.isEmpty)
