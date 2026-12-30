@@ -71,6 +71,9 @@ private struct LibraryShelf: View {
         if listMode || typeSize.isAccessibilitySize { return 1 }
         return ReaderWidth.columns(width:shelfWidth,preferred:comics ? preferredColumns : 0)
     }
+    private var gridLimit: CGFloat {
+        ReaderWidth.gridLimit(columns:gridCount, preferred:comics ? preferredColumns : 0)
+    }
     @AppStorage("guide.done") private var hideGuide = false
     @AppStorage("shelf.wallpaper") private var wallpaper = Data()
     @AppStorage("shelf.opacity") private var opacity = 0.2
@@ -123,7 +126,7 @@ private struct LibraryShelf: View {
                 }
                 if !managing && !searching { banner }
                 if comics && !managing && !mangaStore.books.isEmpty {
-                    MangaShelf(query:query,list:listMode,columns:gridCount)
+                    MangaShelf(query:query,list:listMode,columns:gridCount,gridLimit:gridLimit)
                 }
                 if shelfIsEmpty && (!comics || mangaStore.books.isEmpty) {
                     if comics {
@@ -508,7 +511,7 @@ private struct LibraryShelf: View {
                         }
                         .transition(.scale(scale: reduced ? 1 : 0.93).combined(with: .opacity))
                     }
-                }
+                }.readingSurface(gridLimit)
             }
         }
     }

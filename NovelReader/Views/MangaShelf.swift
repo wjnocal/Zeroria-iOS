@@ -4,7 +4,8 @@ import UserNotifications
 struct MangaShelf: View {
     let query: String
     let list: Bool
-    var columns: Int = 3
+    let columns: Int
+    let gridLimit: CGFloat
     @ObservedObject private var library = MangaLibrary.shared
     @Environment(\.openManga) private var open
     @Environment(\.dynamicTypeSize) private var size
@@ -67,11 +68,12 @@ struct MangaShelf: View {
                 }
             }.frame(minHeight: 44)
             let row = list || size.isAccessibilitySize
-            if shown.isEmpty {
+            let results = shown
+            if results.isEmpty {
                 ComicMessage(message: "没有符合条件的收藏")
             } else {
                 LazyVGrid(columns: Array(repeating:GridItem(.flexible(),spacing:14,alignment:.top),count:row ? 1 : columns), spacing: 16) {
-                    ForEach(shown) { item in
+                    ForEach(results) { item in
                         let id = item.id
                         Button {
                             if selection.isEmpty { open(.work(item.work)) }
@@ -94,7 +96,7 @@ struct MangaShelf: View {
                             Button("移出书架", role: .destructive) { selection = [id]; remove = true }
                         }
                     }
-                }
+                }.readingSurface(gridLimit)
             }
         }
         .onChange(of: selection.isEmpty ? [] : library.books.map(\.id)) { _, ids in

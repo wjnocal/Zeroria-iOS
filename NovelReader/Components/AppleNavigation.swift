@@ -9,7 +9,17 @@ enum ReaderWidth {
         if largeText { return 1 }
         let room = max(1,Int((width - 16) / 110))
         if (2...4).contains(preferred) { return min(room,preferred) }
-        return min(8,max(width < 335 ? 2 : 3,Int((width - 23) / 143)))
+        // Match the tablet shelf's 166 pt cover and 14 pt gap. A desktop
+        // window may be narrower than the screen, including beside a sidebar.
+        if width >= 600 { return Int(ceil(min(width, shelf) / 180)) }
+        return max(width < 335 ? 2 : 3, Int((width - 23) / 143))
+    }
+
+    static func gridLimit(columns: Int, preferred: Int) -> CGFloat {
+        if columns == 1 { return list }
+        // Fixed 2/3/4-column shelves stay centered rather than filling an
+        // entire iPad with two oversized covers. Preserve the saved count.
+        return (2...4).contains(preferred) ? CGFloat(columns) * 180 : shelf
     }
     @MainActor static var largeDevice: Bool {
         #if targetEnvironment(macCatalyst)
@@ -121,8 +131,8 @@ struct LibraryCommands: Commands {
                 Divider()
                 Button("导入书籍…") { action?.run(.importFile) }.keyboardShortcut("i",modifiers:[.command,.shift])
                 Button("在书架中查找") { action?.run(.searchShelf) }.keyboardShortcut("f")
-                Button("在线搜书") { action?.run(.novelSearch) }.keyboardShortcut("f",modifiers:[.command,.shift])
-                Button("搜漫画") { action?.run(.mangaSearch) }.keyboardShortcut("m",modifiers:[.command,.shift])
+                Button("在线搜书") { action?.run(.novelSearch) }.keyboardShortcut("6")
+                Button("搜漫画") { action?.run(.mangaSearch) }.keyboardShortcut("7")
             }.disabled(action?.enabled != true)
             Group {
                 Divider()
@@ -155,7 +165,6 @@ struct DesktopLibrary<Content: View>: View {
     let open: (LibraryCommand) -> Void
     @ViewBuilder var content: (AppleArea) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var visited: Set<Int>
     @State private var columns = DesktopSidebar()
     @State private var visibility = NavigationSplitViewVisibility.all
     @State private var laidOutWide: Bool?
@@ -164,7 +173,6 @@ struct DesktopLibrary<Content: View>: View {
         _tab = tab
         self.open = open
         self.content = content
-        _visited = State(initialValue:[tab.wrappedValue])
     }
 
     var body: some View {
@@ -213,20 +221,18 @@ struct DesktopLibrary<Content: View>: View {
             }
             .navigationSplitViewColumnWidth(min:162,ideal:200,max:260)
         } detail: {
-            ZStack {
+            // Each tab owns its navigation preferences. Merely hiding the
+            // previous stack lets its title and toolbar leak into the next tab.
+            TabView(selection:$tab) {
                 ForEach(AppleArea.allCases) { area in
-                    if visited.contains(area.id) || tab == area.id {
-                        content(area)
-                            .environment(\.areaActive,area.id == tab)
-                            .opacity(tab == area.id ? 1 : 0)
-                            .allowsHitTesting(tab == area.id)
-                            .accessibilityHidden(tab != area.id)
-                            .disabled(tab != area.id)
-                            .zIndex(tab == area.id ? 1 : 0)
-                            .onAppear { if !visited.contains(area.id) { visited.insert(area.id) } }
-                    }
+                    content(area)
+                        .environment(\.areaActive,area.id == tab)
+                        .toolbar(.hidden,for:.tabBar)
+                        .tag(area.id)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.paper)
+                .navigationTitle(AppleArea(rawValue:tab)?.title ?? "")
+                .navigationBarTitleDisplayMode(.inline)
                 .animation(reduced ? nil : .easeOut(duration:0.15),value:tab)
         }.navigationSplitViewStyle(.balanced)
     }
