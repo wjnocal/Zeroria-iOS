@@ -2,6 +2,8 @@
 
 本测试分支以 [Android 4.250](https://github.com/wjnocal/Zeroria-Android/tree/v4.250) 为参照。iPhone、iPad 和 Mac Catalyst 共用一份工程。默认版本号保留 3.406。本文记录源码测试的范围，安装包与发布另行处理。
 
+尚未解决的性能回退、设备补测和发布条件见[后续修复与验证清单](AppleFollowUp.md)。
+
 ## 逐轮检查
 
 | 轮次 | 读者可以做什么 | 关键检查与复现入口 |
