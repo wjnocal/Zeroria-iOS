@@ -56,7 +56,7 @@ Legacy sync uses `NovelReaderSync/manifest.json`. The v2 cloud library writes in
 Deployment targets are iOS or iPadOS 17 and macOS 14 via Mac Catalyst. Use Xcode 26 or newer. All dependencies are system frameworks.
 
 1. Open [NovelReader.xcodeproj](NovelReader.xcodeproj) and select the `NovelReader` scheme.
-2. Choose an iPhone simulator, iPad simulator or My Mac (Mac Catalyst) and press ⌘R. The Mac sidebar and 阅读 menu provide direct access to import, search, cloud and downloads. Use ⌘1 through ⌘5 to switch sections.
+2. Choose an iPhone simulator, iPad simulator or My Mac (Mac Catalyst) and press ⌘R. The Mac sidebar and 阅读 menu provide direct access to import, search, cloud and downloads. Use ⌘1 through ⌘5 to switch sections, ⌘F to find a title on your shelf, ⌘6 to search for novels online and ⌘7 to search for comics. On Mac and iPads with multiwindow support, windows share the same library and keep their own section, shelf and category selections.
 3. For signing, choose your team and an identifier you can sign. Background task IDs follow the bundle identifier. Use `PARITY_SUFFIX=.appleparity` to build an isolated preview with separate local data and credentials. For upgrade tests, use the same bundle ID and signing identity before and after the upgrade.
 
 The source tree contains no personal signing certificates or provisioning profiles. An unsigned IPA needs signing before installation on a standard iPhone. Building directly with Xcode is recommended.
@@ -68,10 +68,12 @@ Press ⌘U in Xcode or run the following from the repository root. Substitute an
 ```sh
 xcodebuild -project NovelReader.xcodeproj -scheme NovelReader \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
-  -parallel-testing-enabled NO -only-testing:ReaderTests test
+  -parallel-testing-enabled NO PARITY_SUFFIX=.appleparity -only-testing:ReaderTests test
 ```
 
 [Tests](ReaderTests) cover import, pagination, chapter transitions, download resumption, backups and sync. WebDAV tests use mock responses. [UI tests](ReaderUITests) exercise reading and charts. Set `READER_LIVE_TEST=1` in the test environment to opt into tests that contact public sites.
+
+See the [Apple verification guide](Docs/AppleParity.md) for platform coverage, isolated builds, rule signature checks and Android sync round trips.
 
 ## Data and artwork
 

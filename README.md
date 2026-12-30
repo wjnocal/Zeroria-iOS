@@ -62,7 +62,7 @@ Zeroria 是用 Swift 和 SwiftUI 编写的原生 Apple 阅读器。导入本地�
 最低部署目标为 iOS / iPadOS 17 和 macOS 14（Mac Catalyst）。使用 Xcode 26 或更新版本和系统框架，无需下载第三方依赖。
 
 1. 打开 [NovelReader.xcodeproj](NovelReader.xcodeproj)，选择 `NovelReader` Scheme。
-2. 模拟器可选 iPhone 或 iPad。Mac 选择「My Mac (Mac Catalyst)」。按 ⌘R 运行。Mac 侧边栏和「阅读」菜单支持导入、查找、云端书架和下载管理，⌘1 到 ⌘5 切换主页面。
+2. 模拟器可选 iPhone 或 iPad。Mac 选择「My Mac (Mac Catalyst)」。按 ⌘R 运行。Mac 侧边栏和「阅读」菜单支持导入、查找、云端书架和下载管理，⌘1 到 ⌘5 切换主页面，⌘F 查找书架，⌘6 在线搜书，⌘7 搜漫画。Mac 和支持多窗口的 iPad 可以同时打开多个窗口。它们共用书库，分别保留当前栏目、小说或漫画书架和分类。
 3. 需要签名时选择自己的开发团队和可用的应用标识。后台任务标识随应用标识生成。独立预览可在构建时指定 `PARITY_SUFFIX=.appleparity`，不会继承日常安装的书库和凭据。验证升级时前后两版要保持标识和签名一致。
 
 仓库提供源码，不包含个人签名证书或描述文件。未签名的 IPA 不能直接安装到普通 iPhone 上；建议优先从 Xcode 编译并签名运行。
@@ -74,10 +74,12 @@ Zeroria 是用 Swift 和 SwiftUI 编写的原生 Apple 阅读器。导入本地�
 ```sh
 xcodebuild -project NovelReader.xcodeproj -scheme NovelReader \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
-  -parallel-testing-enabled NO -only-testing:ReaderTests test
+  -parallel-testing-enabled NO PARITY_SUFFIX=.appleparity -only-testing:ReaderTests test
 ```
 
 [单元与集成测试](ReaderTests)覆盖导入、分页、跨章、断点续传、备份和同步。WebDAV 测试使用模拟响应。[界面测试](ReaderUITests)覆盖阅读与广场交互。联网用例默认跳过；要验证公开网站，请在测试环境变量中设置 `READER_LIVE_TEST=1`。
+
+[Apple 端验收说明](Docs/AppleParity.md)列出了各平台的测试范围、隔离安装方式、规则验签及 Android 同步往返步骤。
 
 ## 数据与素材
 
