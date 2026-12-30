@@ -45,6 +45,7 @@
 	<key>CFBundleDocumentTypes</key>
 	<array><dict>
 		<key>CFBundleTypeName</key><string>电子书</string>
+		<key>CFBundleTypeRole</key><string>Viewer</string>
 		<key>LSHandlerRank</key><string>Alternate</string>
 		<key>LSItemContentTypes</key><array><string>public.plain-text</string><string>org.idpf.epub-container</string><string>com.wjnocal.cbz</string><string>public.zip-archive</string></array>
 	</dict></array>

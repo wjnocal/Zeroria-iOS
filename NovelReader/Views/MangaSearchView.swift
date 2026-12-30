@@ -68,6 +68,7 @@ import Combine
 }
 
 struct MangaSearchView: View {
+    @Environment(\.guideFocus) private var guide
     @ObservedObject private var store = MangaLibrary.shared
     @StateObject private var model = MangaSearchModel()
     @Environment(\.openManga) private var open
@@ -81,6 +82,7 @@ struct MangaSearchView: View {
     @State private var localFilter = "全部文字"
     @State private var selection: MangaWork?
     @State private var active = false
+    @Environment(\.readerRequest) private var incoming
     @FocusState private var editing: Bool
     let embedded: Bool
 
@@ -116,8 +118,8 @@ struct MangaSearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if !fixed {
-                        searchBar.id("top")
-                        sources
+                        searchBar.id("top").guideSpot(.preview)
+                        sources.guideSpot(.pixiv)
                         if !needsText { filters }
                         if editing || !model.attempted { suggestions }
                     } else { Text(!query.series.isEmpty ? "系列目录" : !query.artist.isEmpty ? "画师作品" : "相似作品").readingTitle(23) }
@@ -130,10 +132,16 @@ struct MangaSearchView: View {
             .background(Color.paper.ignoresSafeArea())
         }
         .onAppear {
-            guard !active else { return }
+            guard !active, guide == nil else { return }
             active = true
             if source.isEmpty { source = eligible.contains(where: { $0.id == recent }) ? recent : eligible.first?.id ?? "" }
             if !ProcessInfo.processInfo.readerIsTesting || ProcessInfo.processInfo.arguments.contains("-MangaFixture") {
+                if !needsText || !query.text.isEmpty { search() }
+            }
+        }
+        .onChange(of:guide?.step) { _, step in
+            if step == nil && !active && !ProcessInfo.processInfo.readerIsTesting {
+                active = true
                 if !needsText || !query.text.isEmpty { search() }
             }
         }
@@ -163,7 +171,13 @@ struct MangaSearchView: View {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(pixiv ? "标签、作品 ID 或链接" : "搜索漫画作品", text: $query.text)
-                    .focused($editing).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($editing)
+                    .task(id:incoming.wrappedValue?.id) {
+                        guard incoming.wrappedValue?.command == .mangaSearch else { return }
+                        incoming.wrappedValue = nil
+                        editing = true
+                    }
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.search).onSubmit { search() }.accessibilityIdentifier("comic.query")
                 if !query.text.isEmpty {
                     Button("清空输入", systemImage: "xmark.circle.fill") { query.text = "" }.labelStyle(.iconOnly).foregroundStyle(.secondary)

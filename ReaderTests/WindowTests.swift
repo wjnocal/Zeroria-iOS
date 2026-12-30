@@ -31,6 +31,17 @@ import UIKit
         print("PARITY_WINDOW", name, Int(frame.width), Int(frame.height))
     }
 
+    func testPresentationEnvironment() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let screen = scene.traitCollection
+        print("PARITY_DISPLAY", screen.userInterfaceStyle.rawValue, screen.preferredContentSizeCategory.rawValue,
+              UIAccessibility.isReduceMotionEnabled, Int(scene.coordinateSpace.bounds.width), Int(scene.coordinateSpace.bounds.height))
+        let docs = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String:Any]])
+        let types = Set(docs.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] })
+        XCTAssertTrue(types.isSuperset(of: ["public.plain-text", "org.idpf.epub-container", "com.wjnocal.cbz", "public.zip-archive"]))
+        XCTAssertTrue(docs.allSatisfy { ($0["CFBundleTypeRole"] as? String) == "Viewer" })
+    }
+
     func testComicWindow() async throws {
         let picture = try Data(contentsOf: XCTUnwrap(Bundle.main.url(forResource: "River", withExtension: "png")))
         let zip = StoredZIP.create(entries: (1...3).map { ("\($0).png", picture) })

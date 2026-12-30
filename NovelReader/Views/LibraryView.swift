@@ -12,14 +12,32 @@ struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ObservedObject private var mangaStore = MangaLibrary.shared
     @Environment(\.openManga) private var openManga
-    @AppStorage("library.comics") private var comics = false
+    @AppStorage("library.comics") private var savedComics = false
+    @Environment(\.guideFocus) private var guide
+    @AppStorage("library.tablet.comicColumns") private var tabletColumns = 0
+    @AppStorage("library.phone.comicColumns") private var phoneColumns = 0
+    @AppStorage("library.tablet.comicList") private var tabletList = false
+    private var comics: Bool {
+        get { guide?.step.comicShelf ?? savedComics }
+        nonmutating set { savedComics = newValue }
+    }
+    private var comicList: Bool {
+        get { ReaderWidth.largeDevice ? tabletList : phoneList }
+        nonmutating set { if ReaderWidth.largeDevice { tabletList = newValue } else { phoneList = newValue } }
+    }
+    private var preferredColumns: Int {
+        get { ReaderWidth.largeDevice ? tabletColumns : phoneColumns }
+        nonmutating set { if ReaderWidth.largeDevice { tabletColumns = newValue } else { phoneColumns = newValue } }
+    }
+    private var wideHeader: Bool { shelfWidth >= 610 && !typeSize.isAccessibilitySize }
     @AppStorage("library.listMode") private var novelList = false
-    @AppStorage("library.comicList") private var comicList = false
+    @AppStorage("library.comicList") private var phoneList = false
     @AppStorage("library.sort") private var novelSort = LibrarySort.recent.rawValue
     @AppStorage("library.comicSort") private var comicSort = LibrarySort.recent.rawValue
     @AppStorage("library.novel.filter") private var novelFilter = "全部"
     @AppStorage("library.comic.filter") private var comicFilter = "全部"
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.readerRequest) private var request
     @State private var shelfWidth: CGFloat = 380
     private var listMode: Bool { comics ? comicList : novelList }
     private var sortRaw: String { comics ? comicSort : novelSort }
@@ -30,7 +48,7 @@ struct LibraryView: View {
     }
     private var gridCount: Int {
         if listMode || typeSize.isAccessibilitySize { return 1 }
-        return min(8, max(shelfWidth < 335 ? 2 : 3, Int((shelfWidth - 23) / 143)))
+        return ReaderWidth.columns(width:shelfWidth,preferred:comics ? preferredColumns : 0)
     }
     @AppStorage("guide.done") private var hideGuide = false
     @AppStorage("shelf.wallpaper") private var wallpaper = Data()
@@ -84,11 +102,12 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                if !managing { shelfPicker }
+                if !managing && !wideHeader { shelfPicker }
                 if searching {
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("书名或作者", text: $query).focused($focused)
+                            .accessibilityIdentifier("shelf.query")
                         Button("取消") { withAnimation { searching = false; query = "" } }
                     }
                     .padding(.horizontal, 16).frame(height: 48).crystal(Capsule())
@@ -96,23 +115,36 @@ struct LibraryView: View {
                 }
                 if !managing && !searching { banner }
                 if comics && !managing && !mangaStore.books.isEmpty {
-                    MangaShelf(query: query, list: listMode)
+                    MangaShelf(query:query,list:listMode,columns:gridCount)
                 }
                 if shelfBooks.isEmpty && (!comics || mangaStore.books.isEmpty) {
                     if comics {
-                        ContentUnavailableView("还没有漫画", systemImage: "rectangle.stack",
-                                               description: Text("从文件导入漫画，或收藏在线作品。"))
+                        comicEntryPoints
                     } else { classics }
                 } else if !shelfBooks.isEmpty {
                     collection
                 }
                 if !comics && !hideGuide && !managing && !searching { checklist }
             }
-            .padding(.horizontal, 20).frame(maxWidth: 1280).padding(.top, 12).padding(.bottom, 32)
+            .padding(.horizontal, 20).readingSurface(ReaderWidth.shelf).padding(.top, 12).padding(.bottom, 32)
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { shelfWidth = min(1280, $0) }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { shelfWidth = min(ReaderWidth.shelf, $0) }
+        .task(id:request.wrappedValue?.id) {
+            guard let next = request.wrappedValue, next.command.area == .shelf else { return }
+            request.wrappedValue = nil
+            switch next.command {
+            case .searchShelf: searching = true; focused = true
+            case .importFile: importing = true
+            default: break
+            }
+        }
         .onAppear {
             if !categories.contains(filter) { filter = "全部" }
+        }
+        .onChange(of: managing ? shelfBooks.map(\.id) : []) { _, ids in
+            guard managing else { return }
+            selected.formIntersection(ids)
+            if ids.isEmpty { endSelection() }
         }
         .scrollDismissesKeyboard(.interactively)
         .background {
@@ -199,6 +231,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier(value ? "shelf.comic" : "shelf.novel")
+                .guideSpot(value ? .comics : .books)
                 .accessibilityAddTraits(value == comics ? .isSelected : [])
             }
             Spacer(minLength: 0)
@@ -208,34 +241,51 @@ struct LibraryView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Text(managing ? "已选 \(selected.count) 本" : "我的书架").readingTitle(31)
+        HStack(spacing: shelfWidth < 380 ? 5 : 9) {
+            Text(managing ? "已选 \(selected.count) 本" : "我的书架").readingTitle(shelfWidth < 380 ? 26 : 31)
+                .lineLimit(1).minimumScaleFactor(0.68)
                 .contentTransition(.numericText())
-            Spacer()
+            Spacer(minLength:0)
+            if wideHeader && !managing {
+                shelfPicker
+                Spacer(minLength:0)
+            }
             if managing {
                 Button("全选") { selected = Set(visible.map(\.id)) }
                 Button("完成") { endSelection() }
             } else {
                 if comics {
+                    Menu {
+                        Button("在线找漫画",systemImage:"magnifyingglass") { openManga(.browse) }
+                        Button("导入本地文件",systemImage:"folder") { importing = true }
+                        Button("个人书库",systemImage:"externaldrive") { openManga(.sources) }
+                    } label: {
+                        Image(systemName:"plus").font(.title3).frame(width:44,height:44).crystal(Circle(),active:true)
+                    }.foregroundStyle(.primary).accessibilityLabel("添加漫画").accessibilityIdentifier("comic.add")
+                        .guideSpot(.comicAdd)
                     RoundAction("搜漫画", "magnifyingglass") { openManga(.browse) }
-                        .accessibilityIdentifier("comic.search")
-                } else if !shelfBooks.isEmpty {
+                        .accessibilityIdentifier("comic.search").guideSpot(.comicFind,.favorite)
+                } else {
+                    RoundAction("导入书籍","plus") { importing = true }
+                        .accessibilityIdentifier("shelf.add").guideSpot(.add)
+
                     RoundAction("搜索书架", "magnifyingglass") {
-                        withAnimation(.snappy) { searching.toggle(); query = "" }
+                        withAnimation(reduced ? nil : .snappy) { searching.toggle(); query = "" }
                         focused = searching
-                    }
+                    }.accessibilityIdentifier("shelf.find")
                 }
                 Menu {
                     Button("云端书架", systemImage: "icloud") { cloud = true }.accessibilityIdentifier("shelf.cloud")
                     Button("从文件导入", systemImage: "folder") { importing = true }
                     if comics {
                         Button("漫画源管理", systemImage: "rectangle.stack") { openManga(.sources) }
+                            .accessibilityIdentifier("shelf.sources")
                         Button("追更中心", systemImage: "bell") { openManga(.updates) }
                         Button("离线管理", systemImage: "arrow.down.circle") { openManga(.offline) }
                         Button("最近阅读", systemImage: "book.pages") { openManga(.history) }
+                        comicDisplayMenu
                         if !mangaStore.books.isEmpty || !shelfBooks.isEmpty {
                             Button("搜索书架", systemImage: "magnifyingglass") { searching = true; focused = true }
-                            Button(listMode ? "切换网格" : "切换列表", systemImage: listMode ? "square.grid.2x2" : "list.bullet") { comicList.toggle() }
                         }
                         Divider()
                     } else {
@@ -248,6 +298,7 @@ struct LibraryView: View {
                     Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
                         .crystal(Circle(), active: true)
                 }.foregroundStyle(.primary).accessibilityLabel("书架更多").accessibilityIdentifier("shelf.more")
+                    .guideSpot(.more,.cloud,.offline)
             }
         }
     }
@@ -263,7 +314,10 @@ struct LibraryView: View {
                             Text("\(issue.title) · 第 \(online.page + 1) 页").font(.caption).lineLimit(1)
                         }
                         bannerAction(online.lastRead == nil ? "开始阅读" : "继续阅读")
-                    }.containerRelativeFrame(.horizontal, alignment: .leading) { w, _ in w * 0.45 }
+                    }.containerRelativeFrame(.horizontal, alignment: .leading) { w, _ in
+                        let content = min(w, ReaderWidth.shelf)
+                        return typeSize.isAccessibilitySize ? min(content * 0.72, content - 80) : max(150, content * 0.45)
+                    }
                 }
             }.buttonStyle(PressBook()).accessibilityIdentifier("comic.resume")
         } else if let book = featured {
@@ -275,9 +329,22 @@ struct LibraryView: View {
                         Text("\(book.currentChapterTitle) · \(Int(book.progress * 100))%")
                             .font(.caption).lineLimit(1)
                         bannerAction(book.lastReadAt == nil ? "开始阅读" : "继续阅读")
-                    }.containerRelativeFrame(.horizontal, alignment: .leading) { w, _ in w * 0.45 }
+                    }.containerRelativeFrame(.horizontal, alignment: .leading) { w, _ in
+                        let content = min(w, ReaderWidth.shelf)
+                        return typeSize.isAccessibilitySize ? min(content * 0.72, content - 80) : max(150, content * 0.45)
+                    }
                 }
             }.buttonStyle(PressBook()).bookSource("resume", zoom, reduced)
+        } else if comics {
+            HStack {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("漫画与插画").readingTitle(24)
+                    Text("搜索作品，在线阅读或收藏").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName:"rectangle.stack.fill").font(.system(size:37,weight:.medium))
+                    .symbolRenderingMode(.hierarchical).foregroundStyle(Color.pine).rotationEffect(.degrees(-10))
+            }.padding(21).background(Color.pine.opacity(0.08),in:RoundedRectangle(cornerRadius:22))
         } else {
             Button {
                 if comics { openManga(.browse) } else { importing = true }
@@ -293,6 +360,44 @@ struct LibraryView: View {
         }
     }
 
+    private var comicDisplayMenu: some View {
+        Menu("书架布局",systemImage:"square.grid.2x2") {
+            Picker("排列",selection:Binding(get:{ comicList ? 1 : preferredColumns },set:{ value in
+                comicList = value == 1
+                if value != 1 { preferredColumns = value }
+            })) {
+                Text("自动排列").tag(0)
+                Text("列表").tag(1)
+                ForEach(2...4,id:\.self) { Text("\($0) 列").tag($0) }
+            }
+        }
+    }
+
+    private var comicEntryPoints: some View {
+        VStack(spacing:0) {
+            comicEntry("寻找第一部漫画","在线搜索，查看目录或收藏","magnifyingglass") { openManga(.browse) }
+            Divider().padding(.leading,62)
+            comicEntry("添加已有漫画","导入本地文件","folder") { importing = true }
+            Divider().padding(.leading,62)
+            comicEntry("连接个人书库","管理 Komga、Kavita 与漫画来源","externaldrive") { openManga(.sources) }
+        }.background(.background.opacity(0.76),in:RoundedRectangle(cornerRadius:20))
+    }
+
+    private func comicEntry(_ title:String,_ caption:String,_ symbol:String,action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            HStack(spacing:14) {
+                Image(systemName:symbol).foregroundStyle(Color.pine).frame(width:36,height:36)
+                    .background(Color.pine.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+                VStack(alignment:.leading,spacing:5) {
+                    Text(title).font(.headline)
+                    Text(caption).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            }.padding(14).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     private var onlineFeatured: MangaFavorite? {
         guard let book = mangaStore.books.filter({ !$0.complete }).max(by: {
             ($0.lastRead ?? $0.added) < ($1.lastRead ?? $1.added)
@@ -302,8 +407,12 @@ struct LibraryView: View {
     }
 
     private func bannerAction(_ title: String) -> some View {
-        HStack(spacing: 7) { Text(title); Image(systemName: "arrow.right").font(.caption) }
-            .font(.subheadline.bold()).foregroundStyle(.white).padding(.horizontal, 17).frame(height: 38)
+        HStack(spacing: 7) {
+            Text(title).fixedSize(horizontal: false, vertical: true)
+            if !typeSize.isAccessibilitySize { Image(systemName: "arrow.right").font(.caption) }
+        }
+            .font(.subheadline.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 17).padding(.vertical, 7).frame(minHeight: 38)
             .background(Color(red: 0.07, green: 0.30, blue: 0.25), in: Capsule()).padding(.top, 5)
     }
 
@@ -319,7 +428,9 @@ struct LibraryView: View {
                     Button {
                         library.archive.books.append(book)
                         reading = readerRoute(id: book.id.uuidString, book: book.id)
-                    } label: { gridItem(book) }.buttonStyle(PressBook()).bookSource(book.id.uuidString, zoom, reduced)
+                    } label: { gridItem(book,classic:true) }.buttonStyle(PressBook())
+                        .bookSource(book.id.uuidString, zoom, reduced)
+                        .accessibilityIdentifier("classic." + book.title)
                 }
             }
         }
@@ -398,9 +509,9 @@ struct LibraryView: View {
         }
     }
 
-    private func gridItem(_ book: BookRecord) -> some View {
+    private func gridItem(_ book: BookRecord,classic:Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            BookCoverView(book: book).aspectRatio(0.695, contentMode: .fit).padding(.bottom, 6)
+            BookCoverView(book:book).aspectRatio(classic && shelfWidth >= 650 ? 1.10 : 0.695,contentMode:.fit).padding(.bottom, 6)
             Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(1)
             Text(book.pendingDownloadID != nil ? "已下载 \(book.chapters.count) 章" : book.finishedAt != nil ? "已读完" :
                     book.lastReadAt == nil ? book.author : "已读 \(Int(book.progress * 100))%")
@@ -695,34 +806,5 @@ extension PhotosPickerItem {
               let image = UIImage(data: bytes),
               let scaled = await image.byPreparingThumbnail(ofSize: CGSize(width: maximum, height: maximum)) else { return nil }
         return png ? scaled.pngData() : scaled.jpegData(compressionQuality: 0.86)
-    }
-}
-
-struct GuideView: View {
-    @Environment(\.dismiss) var dismiss
-    @AppStorage("guide.seen") var seen = false
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    RiverBanner { Text("阅读指南").readingTitle(26) }
-                    row("folder", "把书带进来", "点书架右上角的加号，可一次导入多本 TXT、EPUB、图片文件夹或 CBZ / ZIP 漫画。长按书封可以分类、换封面或导出。")
-                    row("hand.tap", "翻页与目录", "轻点屏幕中央呼出菜单。分页模式左右滑动或点两侧翻页。在排版中切换滚动模式。")
-                    row("highlighter", "标记一句话", "长按正文，拖动选择范围，再选「记笔记」或「评论」。在目录中可查阅、回复和删除。")
-                    row("arrow.down.circle", "边下边读", "在发现页搜书，选定书源和格式。首章下载后即可阅读。系统暂停后台任务时会保留进度。")
-                }.padding(20)
-            }.background(Color.paper)
-            .toolbar { Button("知道了") { dismiss() } }
-            .onAppear { seen = true }
-        }
-    }
-    private func row(_ icon: String, _ title: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon).font(.title2).foregroundStyle(Color.pine).frame(width: 32)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.headline)
-                Text(text).font(.subheadline).foregroundStyle(.secondary).lineSpacing(4)
-            }
-        }
     }
 }

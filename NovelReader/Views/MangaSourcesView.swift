@@ -14,70 +14,123 @@ struct MangaSourcesView: View {
     @State private var info = ""
     @State private var error: String?
 
-    var body: some View {
-        Form {
-            Section {
-                NavigationLink { ComicInstallView() } label: {
-                    Label("漫画源更新与导入", systemImage: "arrow.down.doc")
-                }
-                Button("离线管理", systemImage: "arrow.down.circle") { open(.offline) }
-                Button("追更中心", systemImage: "bell") { open(.updates) }
+    @State private var selection: String?
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    private var chosen: MangaProvider? {
+        selection.flatMap(store.provider) ?? store.providers.first
+    }
+    private var links: some View {
+        Section {
+            NavigationLink { ComicInstallView() } label: {
+                Label("漫画源更新与导入", systemImage: "arrow.down.doc")
             }
-            Section {
-                ForEach(store.providers) { source in
-                    DisclosureGroup {
-                        options(source)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(source.name).font(.body.weight(.medium))
-                                Text(capability(source)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(source.enabled ? "已启用" : "已关闭").font(.caption)
-                                .foregroundStyle(source.enabled ? Color.pine : .secondary)
-                        }.padding(.vertical, 5)
-                    }
-                }
-            } header: { Text("漫画来源") } footer: {
-                Text("聚合搜索仅向你明确选择的来源发送关键词。Pixiv 和 Kavita 单独浏览。")
-            }
-            Section {
-                Button("连接 Komga", systemImage: "server.rack") { connection = .komga }
-                Button("连接 Kavita OPDS", systemImage: "books.vertical") { connection = .kavita }
-                ForEach(store.state.connections.keys.sorted().filter { store.provider($0) == nil }, id: \.self) { id in
-                    Button("移除无法读取的连接", role: .destructive) { removal = id }
-                }
-            } header: { Text("个人书库") } footer: {
-                Text("只连接自己有权访问的 HTTPS 服务。地址与凭据仅在本机加密保存，个人书库的收藏、进度和图片不通过 WebDAV 上传。")
-            }
-            Section {
-                Toggle("Bangumi 资料补全", isOn: Binding(get: { store.state.bangumi }, set: { store.set(\.bangumi, $0) }))
-                Picker("文字显示", selection: $script) {
-                    ForEach(["原文","简体","繁体"], id: \.self) { Text($0) }
-                }
-                TextField("LibreTranslate HTTPS 根地址", text: $address).textInputAutocapitalization(.never)
-                    .autocorrectionDisabled().keyboardType(.URL)
-                Button("保存翻译设置") {
-                    do {
-                        let vault = LocalVault("comic-translation")
-                        if address.isEmpty { try vault.remove("endpoint"); store.set(\.translations, [:]) }
-                        else {
-                            let url = try MangaEnrichment.endpoint(address)
-                            try vault.save(url.absoluteString, key: "endpoint")
-                        }
-                        info = "已保存，翻译前会确认发送范围"
-                    } catch { self.error = error.localizedDescription }
-                }
-                if !info.isEmpty { Text(info).font(.footnote) }
-            } header: { Text("作品资料与语言") } footer: {
-                Text("开启补全后会用 MangaDex 的公开书名查询 Bangumi，不确定的匹配不替换原文。机译只处理你主动选择的公开资料，不翻译图中文字。")
-            }
-            Section {
-                Button("清除临时图片 · " + ByteCountFormatter.string(fromByteCount: Int64(cache), countStyle: .file),
-                       role: .destructive) { clear(nil) }
-            } footer: { Text("缓存上限 256 MiB，清理不影响收藏、阅读记录和离线图片。") }
+            Button("离线管理", systemImage: "arrow.down.circle") { open(.offline) }
+            Button("追更中心", systemImage: "bell") { open(.updates) }
         }
+    }
+
+    @ViewBuilder private var settings: some View {
+        Section {
+            Button("连接 Komga", systemImage: "server.rack") { connection = .komga }
+            Button("连接 Kavita OPDS", systemImage: "books.vertical") { connection = .kavita }
+            ForEach(store.state.connections.keys.sorted().filter { store.provider($0) == nil }, id: \.self) { id in
+                Button("移除无法读取的连接", role: .destructive) { removal = id }
+            }
+        } header: { Text("个人书库") } footer: {
+            Text("只连接自己有权访问的 HTTPS 服务。地址与凭据仅在本机加密保存，个人书库的收藏、进度和图片不通过 WebDAV 上传。")
+        }
+        Section {
+            Toggle("Bangumi 资料补全", isOn: Binding(get: { store.state.bangumi }, set: { store.set(\.bangumi, $0) }))
+            Picker("文字显示", selection: $script) {
+                ForEach(["原文","简体","繁体"], id: \.self) { Text($0) }
+            }
+            TextField("LibreTranslate HTTPS 根地址", text: $address).textInputAutocapitalization(.never)
+                .autocorrectionDisabled().keyboardType(.URL)
+            Button("保存翻译设置") {
+                do {
+                    let vault = LocalVault("comic-translation")
+                    if address.isEmpty { try vault.remove("endpoint"); store.set(\.translations, [:]) }
+                    else {
+                        let url = try MangaEnrichment.endpoint(address)
+                        try vault.save(url.absoluteString, key: "endpoint")
+                    }
+                    info = "已保存，翻译前会确认发送范围"
+                } catch { self.error = error.localizedDescription }
+            }
+            if !info.isEmpty { Text(info).font(.footnote) }
+        } header: { Text("作品资料与语言") } footer: {
+            Text("开启补全后会用 MangaDex 的公开书名查询 Bangumi，不确定的匹配不替换原文。机译只处理你主动选择的公开资料，不翻译图中文字。")
+        }
+        Section {
+            Button("清除临时图片 · " + ByteCountFormatter.string(fromByteCount: Int64(cache), countStyle: .file),
+                   role: .destructive) { clear(nil) }
+        } footer: { Text("缓存上限 256 MiB，清理不影响收藏、阅读记录和离线图片。") }
+    }
+
+    private func caption(_ source:MangaProvider) -> some View {
+        HStack {
+            VStack(alignment:.leading,spacing:5) {
+                Text(source.name).font(.body.weight(.medium))
+                Text(capability(source)).font(.caption).foregroundStyle(.secondary)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Image(systemName:source.enabled ? "checkmark.circle.fill" : "minus.circle")
+                .foregroundStyle(source.enabled ? Color.pine : .secondary).accessibilityLabel(source.enabled ? "已启用" : "已关闭")
+        }.padding(.vertical,6).contentShape(Rectangle())
+    }
+
+    private func sourceList(_ wide: Bool) -> some View {
+        Section {
+            ForEach(store.providers) { source in
+                if wide {
+                    Button { selection = source.id } label: { caption(source) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("sources.row." + source.id)
+                        .accessibilityAddTraits(source.id == chosen?.id ? .isSelected : [])
+                        .listRowBackground(source.id == chosen?.id ? Color.pine.opacity(0.12) : Color(uiColor:.secondarySystemGroupedBackground))
+                } else {
+                    DisclosureGroup(isExpanded:Binding(get:{ selection == source.id },set:{ expanded in
+                        if expanded { selection = source.id }
+                        else if selection == source.id { selection = nil }
+                    })) {
+                        options(source)
+                    } label: { caption(source) }
+                        .accessibilityIdentifier("sources.row." + source.id)
+                }
+            }
+        } header: { Text("漫画来源") } footer: {
+            Text("聚合搜索仅向你明确选择的来源发送关键词。Pixiv 和 Kavita 单独浏览。")
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= ReaderWidth.split && !size.isAccessibilitySize
+            HStack(alignment:.top,spacing:0) {
+                Form {
+                    links
+                    sourceList(wide)
+                    if !wide { settings }
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .frame(maxWidth:wide ? min(420,geometry.size.width * 0.4) : ReaderWidth.form)
+                if wide {
+                    Form {
+                        if let chosen {
+                            Section {
+                                caption(chosen)
+                                options(chosen)
+                            } header: { Text("来源设置") }
+                                .id(chosen.id).transition(.opacity)
+                        }
+                        settings
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .animation(reduced ? nil : .easeInOut(duration:0.18),value:chosen?.id)
+                    .frame(maxWidth:ReaderWidth.form)
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.background(Color(uiColor:.systemGroupedBackground))
         .navigationTitle("漫画源管理")
         .task {
             cache = await MangaCache.shared.size()
@@ -101,6 +154,7 @@ struct MangaSourcesView: View {
         Toggle("启用来源", isOn: Binding(get: { source.enabled }, set: { value in
             do { try store.set(source, enabled: value) } catch { self.error = error.localizedDescription }
         }))
+        .accessibilityIdentifier("sources.enabled." + source.id)
         if source.canAggregate {
             Toggle("允许聚合搜索", isOn: Binding(get: { source.aggregate }, set: { value in
                 do { try store.set(source, aggregate: value) } catch { self.error = error.localizedDescription }

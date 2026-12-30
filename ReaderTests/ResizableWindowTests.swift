@@ -1,0 +1,136 @@
+import SwiftUI
+import XCTest
+import UIKit
+@testable import NovelReader
+
+@MainActor
+private extension UIView {
+    func descendants<T: UIView>(of type: T.Type) -> [T] {
+        subviews.flatMap { view in
+            (view as? T).map { [$0] } ?? view.descendants(of: type)
+        }
+    }
+}
+
+extension WindowTests {
+    private func snapshot(_ window: UIWindow, _ title: String) throws {
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        view.layoutIfNeeded()
+        let frame = view.bounds
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(bounds:frame,format:format).image { _ in
+            view.drawHierarchy(in:frame,afterScreenUpdates:true)
+        }
+        let record = XCTAttachment(image:picture)
+        record.lifetime = .keepAlways
+        record.name = title
+        add(record)
+        print("PARITY_RESIZE",title,Int(frame.width),Int(frame.height))
+    }
+
+    private func scene() throws -> UIWindowScene {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+    }
+
+    func testChangingWidthDuringSearch() async throws {
+        let window = UIWindow(windowScene:try scene())
+        let previous = window.windowScene?.keyWindow
+        let store = LibraryStore()
+        let view = NavigationStack {
+            OnlineSearchView(searchRequest:.constant(nil),browse:{ _ in })
+        }
+        .environmentObject(store)
+        .environmentObject(OnlineDownloadManager.shared)
+        .environmentObject(UpdateCenter())
+        let host = UIHostingController(rootView:view)
+        window.rootViewController = host
+        window.windowLevel = .normal + 1
+        window.makeKeyAndVisible()
+        defer { window.endEditing(true); window.isHidden = true; previous?.makeKey() }
+        try await Task.sleep(for:.milliseconds(480))
+        let input = try XCTUnwrap(host.view.descendants(of:UITextField.self).first)
+        XCTAssertTrue(input.becomeFirstResponder())
+        input.insertText("春江 · 2")
+        for (w,h) in [(960,600),(475,600),(635,800),(683,1032),(1032,683)] {
+            window.frame = CGRect(x:0,y:0,width:w,height:h)
+            try await Task.sleep(for:.milliseconds(340))
+            let current = try XCTUnwrap(host.view.descendants(of:UITextField.self).first)
+            XCTAssertTrue(current.isFirstResponder)
+            XCTAssertEqual(current.text,"春江 · 2")
+            XCTAssertEqual(host.view.bounds.width, CGFloat(w), accuracy:1)
+            XCTAssertGreaterThan(current.bounds.width,80)
+            try snapshot(window,"搜索输入-\(w)")
+        }
+        XCTAssertTrue(store.books.isEmpty)
+    }
+
+    func testChangingWidthDuringGuide() async throws {
+        let window = UIWindow(windowScene:try scene())
+        let state = ReadingGuide()
+        state.replay([.comics,.cloud])
+        let store = LibraryStore()
+        let root = ContentView(previewArea:.shelf,previewGuide:state).environmentObject(store)
+            .environmentObject(OnlineDownloadManager.shared).environmentObject(UpdateCenter())
+        let host = UIHostingController(rootView:root)
+        window.rootViewController = host
+        window.windowLevel = .normal + 1
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for width in [1070,683,635,475,960] {
+            #if targetEnvironment(macCatalyst)
+            if width < 660 { continue }
+            #endif
+            window.frame = CGRect(x:0,y:0,width:width,height:650)
+            try await Task.sleep(for:.milliseconds(475))
+            XCTAssertEqual(state.current,.comics)
+            XCTAssertEqual(host.view.bounds.width,CGFloat(width),accuracy:1)
+            try snapshot(window,"指引缩放-\(width)")
+        }
+        state.next()
+        try await Task.sleep(for:.milliseconds(420))
+        XCTAssertEqual(state.current,.cloud)
+        try snapshot(window,"指引缩放-继续")
+        XCTAssertTrue(store.books.isEmpty)
+        XCTAssertTrue(store.archive.readingEvents.isEmpty)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func testCatalystSceneSizes() async throws {
+        try XCTSkipUnless(Bundle.main.bundleIdentifier?.hasSuffix(".appleparity") == true, "只改变专用预览窗口")
+        let system = try scene()
+        try await Task.sleep(for:.milliseconds(650))
+        let original = system.effectiveGeometry.systemFrame
+        let window = try XCTUnwrap(system.keyWindow ?? system.windows.first)
+        let scale = original.width / max(1, window.bounds.width)
+        let minimum = system.sizeRestrictions?.minimumSize ?? CGSize(width:660,height:551)
+        let sizes: [CGSize] = [CGSize(width:ceil(minimum.width * scale), height:ceil(minimum.height * scale)),
+                               CGSize(width:850,height:595), original.size]
+        print("PARITY_SCENE initial",original,system.sizeRestrictions?.minimumSize ?? .zero,system.isFullScreen)
+        var widths = [Int]()
+        defer {
+            let restore = UIWindowScene.GeometryPreferences.Mac()
+            restore.systemFrame = original
+            system.requestGeometryUpdate(restore)
+        }
+        for (index,size) in sizes.enumerated() {
+            let preferences = UIWindowScene.GeometryPreferences.Mac()
+            let rect = CGRect(origin:original.origin,size:size)
+            preferences.systemFrame = rect
+            system.requestGeometryUpdate(preferences) { failure in
+                XCTFail("Window resize failed: " + failure.localizedDescription)
+            }
+            try await Task.sleep(for:.seconds(1))
+            let actual = system.effectiveGeometry.systemFrame.size
+            print("PARITY_SCENE request",size,"observed",actual,"window",window.frame.size,
+                  "minimum", system.sizeRestrictions?.minimumSize ?? .zero)
+            widths.append(Int(window.frame.width))
+            XCTAssertTrue(actual.width > 0 && actual.height > 0)
+            if index == 0 { XCTAssertEqual(window.frame.width,minimum.width,accuracy:12) }
+            try snapshot(window,"Mac 窗口-\(index + 1)")
+        }
+        XCTAssertGreaterThan((widths.max() ?? 0) - (widths.min() ?? 0),150)
+    }
+    #endif
+}

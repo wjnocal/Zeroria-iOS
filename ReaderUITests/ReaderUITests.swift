@@ -4,11 +4,18 @@ final class ReaderUITests: XCTestCase {
     let app = XCUIApplication()
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app.launchArguments = ["-ReaderUITest", "-library.comics", name.contains("testComic") ? "YES" : "NO", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
+        app.launchArguments = ["-ReaderUITest", name.contains("testComic") ? "-StartComics" : "-StartNovels", "-reader.hintSeen", "YES", "-AppleLanguages", "(zh-Hans)"]
+        if name.contains("GuideNew") { app.launchArguments.append("-GuideFresh") }
+        if name.contains("GuideKnown") { app.launchArguments.append("-GuideChanges") }
+        if name.contains("GuideReader") { app.launchArguments.append("-GuideReader") }
+        if name.contains("GuidePictures") { app.launchArguments.append("-GuidePictures") }
         if name.contains("CloudShelf") { app.launchArguments.append("-CloudFixture") }
         if name.contains("testRelease") { app.launchArguments.append("-ReleaseFixture") }
         if name.contains("testComicOnline") { app.launchArguments += ["-MangaFixture", "-manga.source", "mangadex"] }
         else if name.contains("testComic") { app.launchArguments.append("-ComicFixture") }
+        if ["testReader","testNightCurlAndScroll","testGestureCancellation","testRightColumn","testLandscapeTurn","testLargeTypeReading"].contains(where:name.contains) {
+            app.launchArguments.append("-LongPagedFixture")
+        }
         if name.contains("testAcrossChapters") { app.launchArguments.append("-LongScrollFixture") }
         if name.contains("testPlaza") {
             try XCTSkipUnless(ProcessInfo.processInfo.environment["READER_LIVE_TEST"] == "1", "广场联网交互验证")
@@ -24,8 +31,30 @@ final class ReaderUITests: XCTestCase {
         add(attachment)
     }
 
-    func tap(_ x: CGFloat, _ y: CGFloat) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+    func readerPoint(_ side:CGFloat = 0.5) -> XCUICoordinate {
+        let first = app.textViews["reader.left"].firstMatch
+        let other = app.textViews["reader.right"].firstMatch
+        if first.exists {
+            let a = first.frame
+            let spread = other.exists ? a.union(other.frame) : a
+            return first.coordinate(withNormalizedOffset:CGVector(dx:side * spread.width / max(1,a.width),dy:0.5))
+        }
+        let roll = app.scrollViews["continuousReader"].firstMatch
+        XCTAssertTrue(roll.waitForExistence(timeout:6))
+        return roll.coordinate(withNormalizedOffset:CGVector(dx:side,dy:0.5))
+    }
+    func navigation(_ title:String) -> XCUIElement {
+        let tab = app.tabBars.buttons[title].firstMatch
+        if tab.waitForExistence(timeout:1.2) { return tab }
+        return app.buttons[title].firstMatch
+    }
+    func turnToNextSpread() {
+        let label = app.staticTexts["reader.page"].firstMatch
+        XCTAssertTrue(label.waitForExistence(timeout:5))
+        let previous = label.label
+        readerPoint(0.84).tap()
+        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label != %@",previous),object:label)
+        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:5),.completed)
     }
 
     func testComicOnlineReadingAndShelf() {
@@ -106,13 +135,12 @@ final class ReaderUITests: XCTestCase {
     func testReader() {
         XCTAssertTrue(app.staticTexts["我的书架"].waitForExistence(timeout: 8))
         shot("书架")
-        app.staticTexts["赤壁赋"].firstMatch.tap()
+        app.staticTexts["横江记"].firstMatch.tap()
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6))
         shot("正文")
-        app.swipeLeft(velocity:.slow)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '2 / '")).firstMatch.waitForExistence(timeout: 3))
+        turnToNextSpread()
         shot("平滑翻页后")
-        tap(0.5, 0.5)
+        readerPoint().tap()
         XCTAssertTrue(app.buttons["添加书签"].waitForExistence(timeout: 4))
         shot("控制栏")
         app.buttons["添加书签"].tap()
@@ -127,10 +155,10 @@ final class ReaderUITests: XCTestCase {
     }
 
     func testNightCurlAndScroll() {
-        XCTAssertTrue(app.staticTexts["赤壁赋"].firstMatch.waitForExistence(timeout: 6))
-        app.staticTexts["赤壁赋"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["横江记"].firstMatch.waitForExistence(timeout: 6))
+        app.staticTexts["横江记"].firstMatch.tap()
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6))
-        tap(0.5, 0.5)
+        readerPoint().tap()
         app.buttons["夜间"].tap()
         XCTAssertTrue(app.buttons["日间"].waitForExistence(timeout: 4))
         shot("夜间")
@@ -138,14 +166,13 @@ final class ReaderUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS '翻页效果'")).firstMatch.tap()
         app.buttons["仿真卷页"].firstMatch.tap()
         app.buttons["完成"].firstMatch.tap()
-        tap(0.5, 0.5)
-        tap(0.8, 0.5)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '2 / '")).firstMatch.waitForExistence(timeout: 5))
-        tap(0.5, 0.5)
+        readerPoint().tap()
+        turnToNextSpread()
+        readerPoint().tap()
         app.buttons["排版"].tap()
         app.segmentedControls.buttons["滚动"].firstMatch.tap()
         app.buttons["完成"].firstMatch.tap()
-        tap(0.5,0.5)
+        readerPoint().tap()
         app.scrollViews["continuousReader"].swipeDown(velocity:.slow)
         shot("滚动")
         XCTAssertTrue(app.scrollViews["continuousReader"].exists)
@@ -162,7 +189,7 @@ final class ReaderUITests: XCTestCase {
         shot("连续阅读")
         let position = label.label
         XCTAssertNotEqual(position,"1 / 12 章")
-        tap(0.5,0.45)
+        readerPoint().tap()
         app.buttons["返回书架"].tap()
         XCTAssertTrue(scroll.waitForNonExistence(timeout: 5))
         app.staticTexts["继续阅读"].firstMatch.tap()
@@ -173,7 +200,7 @@ final class ReaderUITests: XCTestCase {
     }
 
     func testPlazaScrollingCovers() {
-        let tab = app.tabBars.buttons["广场"]
+        let tab = navigation("广场")
         XCTAssertTrue(tab.waitForExistence(timeout: 6))
         tab.tap()
         app.segmentedControls.buttons["起点中文网"].tap()
@@ -182,9 +209,7 @@ final class ReaderUITests: XCTestCase {
         let target = app.buttons["plaza-rank-12"]
         for _ in 0..<5 {
             if target.exists && target.isHittable { break }
-            let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.7,dy:0.78))
-            let end = app.coordinate(withNormalizedOffset:CGVector(dx:0.7,dy:0.23))
-            start.press(forDuration:0.06,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.25)
+            app.scrollViews["plaza.scroll"].firstMatch.swipeUp(velocity:.slow)
         }
         XCTAssertTrue(target.isHittable)
         shot("月票榜中段")
@@ -200,7 +225,7 @@ final class ReaderUITests: XCTestCase {
     }
 
     func testPlazaFanqie() {
-        let tab = app.tabBars.buttons["广场"]
+        let tab = navigation("广场")
         XCTAssertTrue(tab.waitForExistence(timeout:8))
         tab.tap()
         app.segmentedControls.buttons["番茄小说"].tap()
@@ -234,7 +259,7 @@ final class ReaderUITests: XCTestCase {
     }
 
     func testPlaza() {
-        let tab = app.tabBars.buttons["广场"]
+        let tab = navigation("广场")
         XCTAssertTrue(tab.waitForExistence(timeout: 6))
         tab.tap()
         app.segmentedControls.buttons["起点中文网"].tap()
@@ -270,7 +295,7 @@ final class ReaderUITests: XCTestCase {
 
     func testTabs() {
         for title in ["发现", "足迹", "我的"] {
-            let tab = app.tabBars.buttons[title]
+            let tab = navigation(title)
             XCTAssertTrue(tab.waitForExistence(timeout: 6))
             tab.tap()
             shot(title)
@@ -339,3 +364,272 @@ extension ReaderUITests {
         shot("单书选项")
     }
 }
+
+extension ReaderUITests {
+    func testGuideNewOnboarding() {
+        let steps = "navigation books find svip reading profile discover plaza add keyword sources format tasks channels boards comics comicAdd comicFind more cloud comicSources install favorite offline pixiv preview account sync downloads cache start"
+        guide(steps)
+        XCTAssertTrue(app.buttons["shelf.more"].firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["guide.next"].exists)
+    }
+
+    func testGuideKnownOnlyIntroducesChanges() {
+        let update = app.staticTexts["guide.update"].firstMatch
+        XCTAssertTrue(update.waitForExistence(timeout:6))
+        app.buttons["guide.next"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["guide.comics"].firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.staticTexts["guide.navigation"].exists)
+        shot("升级指引")
+        app.buttons["guide.skip"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["shelf.more"].firstMatch.waitForExistence(timeout:5))
+    }
+
+    func testGuideReaderAtFirstNovel() {
+        let item = app.staticTexts["赤壁赋"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout:6)); item.tap()
+        guide("menu chapters bookmark typography")
+        XCTAssertFalse(app.buttons["guide.next"].exists)
+    }
+
+    func testComicGuidePicturesAtFirstComic() {
+        let item = app.staticTexts["江畔画册"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout:6)); item.tap()
+        guide("artwork thumbnails artOptions")
+        XCTAssertTrue(app.staticTexts["1 / 2"].firstMatch.waitForExistence(timeout:4))
+    }
+
+    private func guide(_ steps:String) {
+        let overview = Set("navigation books find svip reading profile format start update".split(separator:" ").map(String.init))
+        let forward = app.buttons["guide.next"].firstMatch
+        let marker = app.descendants(matching:.any)["guide.spot"].firstMatch
+        var missing = [String]()
+        for step in steps.split(separator:" ").map(String.init) {
+            let title = app.staticTexts["guide." + step].firstMatch
+            guard title.waitForExistence(timeout:6) else { shot("指引未到达-" + step); XCTFail("未到达 " + step); return }
+            if !overview.contains(step) && !marker.waitForExistence(timeout:1.7) { missing.append(step) }
+            if !overview.contains(step), marker.exists {
+                let frame = marker.frame
+                if frame.width < 12 || frame.height < 10 || !app.frame.contains(CGPoint(x:frame.midX,y:frame.midY)) ||
+                    frame.intersects(forward.frame) || frame.intersects(title.frame) { missing.append(step+"-重叠") }
+            }
+            shot("指引-" + step)
+            if !forward.isHittable {
+                let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"hittable == true"),object:forward)
+                XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:3),.completed,step + " " + forward.debugDescription)
+            }
+            let button = forward.frame
+            XCTAssertGreaterThanOrEqual(button.height,43)
+            XCTAssertTrue(app.frame.contains(CGPoint(x:button.midX,y:button.midY)))
+            print("PARITY_GUIDE",step,button)
+            forward.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        }
+        XCTAssertEqual(missing,[])
+    }
+}
+
+extension ReaderUITests {
+    func testFiveCommentKeyboardsAndReplies() {
+        let book = app.staticTexts["赤壁赋"].firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout:8))
+        book.tap()
+        let body = app.textViews["reader.left"].firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout:6))
+        readerPoint().tap()
+        let notes = app.buttons["批注"].firstMatch
+        XCTAssertTrue(notes.waitForExistence(timeout:6))
+        notes.tap()
+        let tab = app.segmentedControls.buttons["评论"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout:5))
+        tab.tap()
+        let write = app.buttons["notes.compose"].firstMatch
+        XCTAssertTrue(write.waitForExistence(timeout:4))
+        let save = app.buttons["editor.save"].firstMatch
+        let input = app.textViews["editor.input"].firstMatch
+        for n in 1...5 {
+            if n == 5 {
+                let reply = app.buttons["notes.reply"].firstMatch
+                XCTAssertTrue(reply.waitForExistence(timeout:4))
+                reply.tap()
+            } else { write.tap() }
+            XCTAssertTrue(input.waitForExistence(timeout:4))
+            input.tap()
+            let text = "note \(n)"
+            input.typeText(text)
+            let keyboard = app.keyboards.firstMatch
+            let software = keyboard.waitForExistence(timeout:1.3)
+            print("PARITY_INPUT",n,software,input.frame,save.frame,software ? keyboard.frame : CGRect.zero)
+            XCTAssertTrue(save.isEnabled)
+            XCTAssertTrue(save.isHittable)
+            XCTAssertTrue(app.frame.contains(CGPoint(x:save.frame.midX,y:save.frame.midY)))
+            if software {
+                XCTAssertLessThan(save.frame.maxY,keyboard.frame.minY)
+                XCTAssertLessThan(input.frame.minY,keyboard.frame.minY)
+            }
+            if n == 1 || n == 5 { shot("评论键盘-\(n)") }
+            save.tap()
+            XCTAssertTrue(save.waitForNonExistence(timeout:5))
+            XCTAssertTrue(write.waitForExistence(timeout:4))
+            let title = app.navigationBars["评论 · \(n) 条"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout:4))
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@",text)).firstMatch.exists
+                          || app.staticTexts[text].firstMatch.exists)
+            if n == 1 {
+                let expand = app.buttons["notes.expand"].firstMatch
+                XCTAssertTrue(expand.waitForExistence(timeout:4))
+                expand.tap()
+                shot("长摘录展开")
+                expand.tap()
+            }
+        }
+        shot("提交四条评论和一条回复")
+    }
+}
+
+extension ReaderUITests {
+    func testRapidShelfChanges() {
+        let novels = app.buttons["shelf.novel"].firstMatch
+        let comics = app.buttons["shelf.comic"].firstMatch
+        XCTAssertTrue(novels.waitForExistence(timeout:8))
+        XCTAssertTrue(novels.isSelected)
+        for move in 0..<8 {
+            let showComic = move.isMultiple(of:2)
+            (showComic ? comics : novels).tap()
+            XCTAssertEqual(comics.isSelected,showComic)
+            XCTAssertEqual(novels.isSelected,!showComic)
+            XCTAssertEqual(app.buttons["comic.search"].firstMatch.exists,showComic)
+            XCTAssertEqual(app.staticTexts["赤壁赋"].firstMatch.exists,!showComic)
+            if move >= 6 { shot(showComic ? "切换漫画" : "切换小说") }
+        }
+    }
+
+    func testGestureCancellation() {
+        let title = app.staticTexts["横江记"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout:8))
+        title.tap()
+        let page = app.staticTexts["reader.page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout:8))
+        let initial = page.label
+        let start = readerPoint(0.63)
+        let end = readerPoint(0.54)
+        start.press(forDuration:0.07,thenDragTo:end,withVelocity:100,thenHoldForDuration:0.5)
+        shot("短拖取消翻页")
+        XCTAssertEqual(page.label,initial)
+        readerPoint().tap()
+        let back = app.buttons["返回书架"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout:5))
+        back.tap()
+        XCTAssertTrue(title.waitForExistence(timeout:6))
+        title.tap()
+        XCTAssertTrue(page.waitForExistence(timeout:6))
+        XCTAssertEqual(page.label,initial)
+        readerPoint(0.83).press(forDuration:0.04,thenDragTo:readerPoint(0.12))
+        let changed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"label != %@",initial),object:page)
+        XCTAssertEqual(XCTWaiter.wait(for:[changed],timeout:6),.completed)
+        shot("完成拖动翻页")
+    }
+
+    func testRightColumnSelection() throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("Mac 另测文本选择")
+        #else
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "在 iPad 宽屏验证双栏")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let title = app.staticTexts["横江记"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout:8))
+        title.tap()
+        let right = app.textViews["reader.right"].firstMatch
+        XCTAssertTrue(right.waitForExistence(timeout:6))
+        let left = app.textViews["reader.left"].firstMatch
+        XCTAssertGreaterThan(right.frame.minX,left.frame.maxX)
+        let text = try XCTUnwrap(right.value as? String)
+        XCTAssertFalse(text.isEmpty)
+        right.coordinate(withNormalizedOffset:CGVector(dx:0.42,dy:0.36)).press(forDuration:1.05)
+        shot("右栏选字")
+        let note = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@", "记笔记")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout:6))
+        note.tap()
+        let quote = app.staticTexts["editor.quote"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout:6))
+        XCTAssertFalse(quote.label.isEmpty)
+        XCTAssertTrue(text.contains(quote.label))
+        shot("右栏摘录")
+        app.buttons["editor.save"].firstMatch.tap()
+        XCTAssertTrue(quote.waitForNonExistence(timeout:6))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(left.waitForExistence(timeout:6))
+        shot("旋转重排")
+        #endif
+    }
+
+    func testHelpReplayUsesSample() {
+        let me = navigation("我的")
+        XCTAssertTrue(me.waitForExistence(timeout:6))
+        me.tap()
+        let help = app.buttons["profile.help"].firstMatch
+        for _ in 0..<4 where !help.isHittable { app.swipeUp() }
+        XCTAssertTrue(help.isHittable)
+        help.tap()
+        let demo = app.buttons["guide.novelDemo"].firstMatch
+        XCTAssertTrue(demo.waitForExistence(timeout:6))
+        demo.tap()
+        guide("menu chapters bookmark typography")
+        XCTAssertFalse(app.buttons["guide.next"].exists)
+        navigation("书架").tap()
+        XCTAssertTrue(app.staticTexts["赤壁赋"].firstMatch.waitForExistence(timeout:6))
+        XCTAssertFalse(app.buttons["继续阅读"].exists)
+        shot("演示后原书架")
+    }
+}
+
+#if !targetEnvironment(macCatalyst)
+extension ReaderUITests {
+    func testComicSourceRotation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "在 iPad 上验证左右栏")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let more = app.buttons["shelf.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout:8))
+        more.tap()
+        let sources = app.buttons["shelf.sources"].firstMatch
+        XCTAssertTrue(sources.waitForExistence(timeout:5))
+        sources.tap()
+        let pixiv = app.buttons["sources.row.pixiv"].firstMatch
+        XCTAssertTrue(pixiv.waitForExistence(timeout:6))
+        pixiv.tap()
+        let toggle = app.switches["sources.enabled.pixiv"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout:5))
+        let state = toggle.value as? String
+        shot("漫画源-横屏选择")
+        for turn in [UIDeviceOrientation.portrait,.landscapeRight] {
+            XCUIDevice.shared.orientation = turn
+            XCTAssertTrue(toggle.waitForExistence(timeout:6))
+            XCTAssertEqual(toggle.value as? String,state)
+            XCTAssertTrue(toggle.isHittable)
+            shot(turn == .portrait ? "漫画源-缩回竖屏" : "漫画源-恢复宽屏")
+        }
+    }
+
+    func testPortraitSearchRotation() {
+        let find = app.buttons["shelf.find"].firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout:8))
+        find.tap()
+        let box = app.textFields["shelf.query"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout:6))
+        box.tap()
+        box.typeText("spring")
+        shot("搜索-旋转前")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(box.waitForExistence(timeout:5))
+        XCTAssertEqual(box.value as? String,"spring")
+        box.typeText(" 9")
+        XCTAssertEqual(box.value as? String,"spring 9")
+        shot("搜索-横屏保留焦点")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(box.waitForExistence(timeout:5))
+        XCTAssertEqual(box.value as? String,"spring 9")
+        shot("搜索-返回竖屏")
+    }
+}
+#endif

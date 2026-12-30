@@ -23,6 +23,7 @@ struct OnlineSearchView: View {
     @State private var showingDownloads = false
     @State private var selectedGroup: OnlineBookResultGroup?
     @State private var detailRequest: OnlineDetailRequest?
+    @Environment(\.readerRequest) private var incoming
     @FocusState private var focused: Bool
     @Binding var searchRequest: PlazaSearch?
     var browse: (String) -> Void
@@ -36,37 +37,55 @@ struct OnlineSearchView: View {
         return Set(selectedSources.split(separator: ",").map(String.init)).intersection(Set(searchable.map(\.id)))
     }
     private var activeDownloadCount: Int { downloads.jobs.filter { $0.state == .queued || $0.state == .running }.count }
+    private func searchActions(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                              : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            Button("书源 \(activeSourceIDs.count)", systemImage: "slider.horizontal.3") {
+                showingSources = true
+            }.fixedSize(horizontal: !vertical, vertical: true).guideSpot(.sources)
+            if !vertical { Spacer(minLength: 4) }
+            if model.isSearching {
+                Button("停止", role: .destructive) { model.cancelSearch() }
+            } else {
+                Button { fanqieOnly.toggle() } label: {
+                    Label("只搜番茄", systemImage: fanqieOnly ? "checkmark.circle.fill" : "circle")
+                }.fixedSize(horizontal: !vertical, vertical: true).accessibilityAddTraits(fanqieOnly ? .isSelected : [])
+            }
+            if !vertical { Spacer(minLength: 4) }
+            Button(activeDownloadCount > 0 ? "下载中 \(activeDownloadCount)" : "下载管理", systemImage: "arrow.down.circle") {
+                showingDownloads = true
+            }.fixedSize(horizontal: !vertical, vertical: true).guideSpot(.tasks)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("书名、作者、作品链接或番茄 ID", text: $keyword)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .focused($focused).submitLabel(.search).onSubmit(search)
+                    .focused($focused)
+                    .task(id:incoming.wrappedValue?.id) {
+                        guard incoming.wrappedValue?.command == .novelSearch else { return }
+                        incoming.wrappedValue = nil
+                        focused = true
+                    }
+                    .accessibilityIdentifier("novel.query").submitLabel(.search).onSubmit(search)
                 if !keyword.isEmpty {
                     Button { keyword = ""; model.reset() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                 }
                 Button(action: search) {
                     Image(systemName: "arrow.right.circle.fill").font(.system(size: 32))
                 }.disabled(keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("搜索")
-            }.padding(.leading, 17).padding(.trailing, 8).frame(height: 52).crystal(Capsule()).padding(.horizontal, 20)
-            HStack {
-                Button("书源 \(activeSourceIDs.count)", systemImage: "slider.horizontal.3") { fanqieOnly = false; showingSources = true }
-                Spacer()
-                if !model.isSearching {
-                    Button {
-                        fanqieOnly.toggle()
-                    } label: {
-                        Label("只搜番茄", systemImage: fanqieOnly ? "checkmark.circle.fill" : "circle")
-                    }
-                    Spacer()
-                }
-                if model.isSearching {
-                    Button("停止", role: .destructive) { model.cancelSearch() }
-                    Spacer()
-                }
-                Button(activeDownloadCount > 0 ? "下载中 \(activeDownloadCount)" : "下载管理", systemImage: "arrow.down.circle") { showingDownloads = true }
-            }.font(.subheadline.weight(.medium)).padding(.horizontal, 25).frame(height: 32)
+            }.padding(.leading, 17).padding(.trailing, 8).frame(minHeight: 52).crystal(Capsule()).guideSpot(.keyword).padding(.horizontal, 20)
+            ViewThatFits(in: .horizontal) {
+                searchActions(vertical: false)
+                searchActions(vertical: true)
+            }
+            .font(.subheadline.weight(.medium)).padding(.horizontal, 22)
             if model.isSearching || model.hasSearched {
                 HStack {
                     if model.isSearching { ProgressView().controlSize(.small) }
@@ -153,7 +172,10 @@ struct OnlineSearchView: View {
             search()
         }
         .sheet(isPresented: $showingSources) {
-            OnlineSourceSelectionView(sources: model.sources, encodedSelection: $selectedSources, browse: browse)
+            OnlineSourceSelectionView(sources: model.sources, encodedSelection: Binding(
+                get: { selectedSources },
+                set: { selectedSources = $0; fanqieOnly = false }
+            ), browse: browse)
         }
         .sheet(isPresented: $showingDownloads) { OnlineDownloadsView() }
         .sheet(item: $selectedGroup) { group in

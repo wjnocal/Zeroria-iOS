@@ -69,6 +69,7 @@ struct NovelSourcesView: View {
         }
         .searchable(text: $query, prompt: "查找书源")
         .navigationTitle("书源更新与检测")
+        .onAppear { UserDefaults.standard.set(true,forKey:"reader.novelRulesVisited") }
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if let url = Bundle.main.url(forResource: "online_sources", withExtension: "json"),

@@ -28,105 +28,190 @@ struct SettingsView: View {
     @State private var tasks = false
     @State private var typography = false
 
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 14) {
-                        #if targetEnvironment(macCatalyst)
-                        Button { forAvatar = true; choosingPicture = true } label: { avatarContent }
-                            .buttonStyle(.plain).accessibilityLabel("更换头像")
-                        #else
-                        PhotosPicker(selection: $avatar, matching: .images) {
-                            avatarContent
-                        }.buttonStyle(.plain).accessibilityLabel("更换头像")
-                        #endif
-                        VStack(alignment: .leading, spacing: 5) {
-                            TextField("昵称", text: $library.archive.userName)
-                                .font(.title3.bold())
-                            Text("藏书 \(library.books.count) 本   ·   阅读 \(library.totalReadingMinutes) 分钟").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if library.archive.avatar != nil {
-                        Button("移除头像", role: .destructive) { library.setAvatar(nil) }
-                    }
-                    Stepper("每日阅读目标：\(library.archive.dailyGoalMinutes) 分钟", value: $library.archive.dailyGoalMinutes, in: 5...240, step: 5)
+    @Environment(\.guideFocus) private var pointer
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.runLibraryCommand) private var navigate
+    @State private var clearing = false
+    @State private var cacheStatus = ""
+    @FocusState private var nickname: Bool
+    private func settingsColumn<Items:View>(_ role:String,wide:Bool,@ViewBuilder items:()->Items) -> some View {
+        let children = items()
+        return ScrollViewReader { proxy in
+            Form { children }
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .task(id:"\(pointer?.step.rawValue ?? "")-\(wide)") {
+                    guard let step = pointer?.step, step.area == .profile else { return }
+                    let dest = step == .install ? GuideStep.comicSources : step
+                    let left = dest == .columns || dest == .account
+                    guard !wide || (role == "left") == left else { return }
+                    try? await Task.sleep(for:.milliseconds(110))
+                    if !Task.isCancelled { proxy.scrollTo(dest,anchor:.center) }
                 }
+        }
+    }
 
-                Section("外观") {
-                    Picker("应用外观", selection: $appearance) {
-                        Text("跟随系统").tag(0)
-                        Text("浅色").tag(1)
-                        Text("深色").tag(2)
-                    }
-                    #if targetEnvironment(macCatalyst)
-                    Button("书架背景", systemImage: "photo.on.rectangle") { forAvatar = false; choosingPicture = true }
-                    #else
-                    PhotosPicker(selection: $background, matching: .images) {
-                        Label("书架背景", systemImage: "photo.on.rectangle")
-                    }
-                    #endif
-                    if !wallpaper.isEmpty {
-                        LabeledContent("不透明度") { Slider(value: $opacity, in: 0.05...0.65) }
-                        Button("恢复默认背景") { wallpaper = Data(); background = nil }
-                    }
-                    Button("阅读主题与排版", systemImage: "textformat.size") { typography = true }
-                }
-                Section("通用设置") {
-                    Button { openManga(.sources) } label: { Label("漫画源管理", systemImage: "rectangle.stack") }
-                    NavigationLink { NovelSourcesView() } label: { Label("书源更新与检测", systemImage: "books.vertical") }
-                    NavigationLink { DownloadPreferencesView() } label: { Label("下载正文", systemImage: "textformat.abc") }
-                }
-                Section("数据") {
-                    Button("下载管理", systemImage: "arrow.down.circle") { tasks = true }
-                    NavigationLink { AllMarksView() } label: { Label("我的摘录", systemImage: "highlighter") }
+    private var common: some View {
+        Section("常用功能") {
+            NavigationLink { WebDAVSettingsView() } label: { Label("WebDAV 同步",systemImage:"externaldrive.connected.to.line.below") }
+                .id(GuideStep.sync).guideSpot(.sync)
+            Button("下载管理",systemImage:"arrow.down.circle") { tasks = true }
+                .id(GuideStep.downloads).guideSpot(.downloads)
+            Button("清除临时缓存",systemImage:"internaldrive") { clearing = true }
+                .id(GuideStep.cache).guideSpot(.cache)
+            if !cacheStatus.isEmpty { Text(cacheStatus).font(.footnote).foregroundStyle(.secondary) }
+            if let navigate {
+                Button("本机导入",systemImage:"folder") { navigate(.importFile) }
+                Button("在线搜书",systemImage:"magnifyingglass") { navigate(.novelSearch) }
+            }
+        }
+    }
 
-                    Button("导出 JSON 备份", systemImage: "square.and.arrow.up") {
-                        do {
-                            backupDocument = LibraryBackupDocument(data: try library.backupData())
-                            showingExporter = true
-                        } catch {
-                            library.errorMessage = error.localizedDescription
-                        }
-                    }
-                    Text("JSON 包含本地书架、已保存的原件、阅读进度、书签批注、足迹和排版。站点登录、WebDAV 连接、下载任务和离线图缓存不在备份中。重要原件请另存一份。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("从备份恢复", systemImage: "arrow.clockwise.icloud") { showingImporter = true }
-                    NavigationLink {
-                        WebDAVSettingsView()
-                    } label: {
-                        Label("WebDAV 同步", systemImage: "externaldrive.connected.to.line.below")
-                    }
-                }
-
-                Section("账号") {
-                    Button {
-                        fanqieLogin = true
-                    } label: {
-                        Label(fanqieWebEnabled ? "管理番茄账号" : "登录番茄 SVIP", systemImage: "person.crop.circle.badge.checkmark")
-                    }
-                    Text(fanqieWebEnabled ? "已启用番茄网页登录，目录和章节下载会使用网页授权。" : "登录番茄官网后，可下载账号有权限阅读的章节。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if fanqieWebEnabled {
-                        Button("切回公开章节", role: .destructive) {
-                            fanqieWebEnabled = false
-                        }
-                    }
-                }
-
-                Section("关于") {
-                    Button("阅读指南", systemImage: "questionmark.circle") { guide = true }
-                    Toggle("显示书架入门清单", isOn: Binding(get: { !hidden }, set: { hidden = !$0 }))
-                    LabeledContent("Zeroria", value: ReaderIdentity.platform + " " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
-                    Toggle("每天自动检查 GitHub 更新", isOn: $autoCheck)
-                    Button(releases.checking ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
-                        Task { await releases.check(manual: true) }
-                    }.disabled(releases.checking)
-                    if let status = releases.status { Text(status).font(.caption).foregroundStyle(.secondary) }
-                    Link("Android 项目", destination: URL(string: "https://github.com/wjnocal/Zeroria-Android")!)
+    private var personal: some View {
+        Section {
+            HStack(spacing: 14) {
+                #if targetEnvironment(macCatalyst)
+                Button { forAvatar = true; choosingPicture = true } label: { avatarContent }
+                    .buttonStyle(.plain).accessibilityLabel("更换头像")
+                #else
+                PhotosPicker(selection: $avatar, matching: .images) {
+                    avatarContent
+                }.buttonStyle(.plain).accessibilityLabel("更换头像")
+                #endif
+                VStack(alignment: .leading, spacing: 5) {
+                    TextField("昵称", text: $library.archive.userName).focused($nickname)
+                        .font(.title3.bold())
+                    Text("藏书 \(library.books.count) 本   ·   阅读 \(library.totalReadingMinutes) 分钟").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .scrollContentBackground(.hidden).background(Color.paper)
+            if library.archive.avatar != nil {
+                Button("移除头像", role: .destructive) { library.setAvatar(nil) }
+            }
+            Stepper("每日阅读目标：\(library.archive.dailyGoalMinutes) 分钟", value: $library.archive.dailyGoalMinutes, in: 5...240, step: 5)
+        }
+    }
+
+    private var style: some View {
+        Section("外观") {
+            Picker("应用外观", selection: $appearance) {
+                Text("跟随系统").tag(0)
+                Text("浅色").tag(1)
+                Text("深色").tag(2)
+            }
+            #if targetEnvironment(macCatalyst)
+            Button("书架背景", systemImage: "photo.on.rectangle") { forAvatar = false; choosingPicture = true }
+            #else
+            PhotosPicker(selection: $background, matching: .images) {
+                Label("书架背景", systemImage: "photo.on.rectangle")
+            }
+            #endif
+            if !wallpaper.isEmpty {
+                LabeledContent("不透明度") { Slider(value: $opacity, in: 0.05...0.65) }
+                Button("恢复默认背景") { wallpaper = Data(); background = nil }
+            }
+            Button("阅读主题与排版", systemImage: "textformat.size") { typography = true }
+                .id(GuideStep.columns).guideSpot(.columns)
+        }
+    }
+
+    private var general: some View {
+        Section("通用设置") {
+            Button { openManga(.sources) } label: { Label("漫画源管理", systemImage: "rectangle.stack") }
+                .id(GuideStep.comicSources).guideSpot(.comicSources,.install)
+            NavigationLink { NovelSourcesView() } label: { Label("书源更新与检测", systemImage: "books.vertical") }
+                .id(GuideStep.ruleUpdate).guideSpot(.ruleUpdate)
+            NavigationLink { DownloadPreferencesView() } label: { Label("下载正文", systemImage: "doc.text") }
+        }
+    }
+
+    private var data: some View {
+        Section("数据") {
+            NavigationLink { AllMarksView() } label: { Label("我的摘录", systemImage: "highlighter") }
+
+            Button("导出 JSON 备份", systemImage: "square.and.arrow.up") {
+                do {
+                    backupDocument = LibraryBackupDocument(data: try library.backupData())
+                    showingExporter = true
+                } catch {
+                    library.errorMessage = error.localizedDescription
+                }
+            }
+            Text("JSON 包含本地书架、已保存的原件、阅读进度、书签批注、足迹和排版。站点登录、WebDAV 连接、下载任务和离线图缓存不在备份中。重要原件请另存一份。")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("从备份恢复", systemImage: "arrow.clockwise.icloud") { showingImporter = true }
+        }
+    }
+
+    private var account: some View {
+        Section("账号") {
+            Button {
+                fanqieLogin = true
+            } label: {
+                Label(fanqieWebEnabled ? "管理番茄账号" : "登录番茄 SVIP", systemImage: "person.crop.circle.badge.checkmark")
+            }
+            .id(GuideStep.account).guideSpot(.account)
+            Text(fanqieWebEnabled ? "已启用番茄网页登录，目录和章节下载会使用网页授权。" : "登录番茄官网后，可下载账号有权限阅读的章节。")
+                .font(.caption).foregroundStyle(.secondary)
+            if fanqieWebEnabled {
+                Button("切回公开章节", role: .destructive) {
+                    fanqieWebEnabled = false
+                }
+            }
+        }
+    }
+
+    private var about: some View {
+        Section("关于") {
+            Button("阅读指南", systemImage: "questionmark.circle") { guide = true }.accessibilityIdentifier("profile.help")
+            Toggle("显示书架入门清单", isOn: Binding(get: { !hidden }, set: { hidden = !$0 }))
+            LabeledContent("Zeroria", value: ReaderIdentity.platform + " " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
+            Toggle("每天自动检查 GitHub 更新", isOn: $autoCheck)
+            Button(releases.checking ? "正在检查…" : "检查更新", systemImage: "arrow.triangle.2.circlepath") {
+                Task { await releases.check(manual: true) }
+            }.disabled(releases.checking)
+            if let status = releases.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+            Link("Android 项目", destination: URL(string: "https://github.com/wjnocal/Zeroria-Android")!)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geo in
+                let wide = geo.size.width >= 754 && !typeSize.isAccessibilitySize
+                HStack(alignment:.top,spacing:0) {
+                    settingsColumn("left",wide:wide) {
+                        personal
+                        if !wide { common }
+                        style
+                        account
+                        if !wide { general; data; about }
+                    }
+                    if wide {
+                        settingsColumn("right",wide:wide) {
+                            common
+                            general
+                            data
+                            about
+                        }
+                    }
+                }.readingSurface(wide ? ReaderWidth.shelf : ReaderWidth.form)
+                .onChange(of:wide) { _,_ in
+                    if nickname { Task { @MainActor in await Task.yield(); nickname = true } }
+                }
+            }
+            .background(Color.paper)
+            .alert("清理临时缓存？",isPresented:$clearing) {
+                Button("清理",role:.destructive) {
+                    Task {
+                        do {
+                            try await MangaCache.shared.clear(nil)
+                            await QidianCoverStore.shared.clear()
+                            cacheStatus = "已清理临时图片和榜单封面"
+                        } catch { cacheStatus = "部分临时缓存未能清理，请稍后重试。" }
+                    }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { Text("清理漫画临时图片和榜单封面。不会移除离线漫画、书籍文件、进度或下载断点。") }
             .navigationTitle("我的")
             .onChange(of: avatar) { _, selection in
                 guard let selection else { return }

@@ -190,6 +190,35 @@ final class IntegrationTests: XCTestCase {
         } catch is AndroidBookArchiveError {}
     }
 
+    func testPlatformSpecificReleases() async throws {
+        let session = Fixture.session()
+        defer { session.invalidateAndCancel(); Fixture.respond = nil }
+        Fixture.respond = { request in
+            XCTAssertEqual(request.url?.path,"/repos/wjnocal/Zeroria-iOS/releases")
+            return (200,Data("""
+            [
+                {"tag_name":"v3.411","draft":false,"prerelease":false,"assets":[{"name":"Zeroria-iOS.ipa","state":"uploaded"}]},
+                {"tag_name":"3.409","draft":false,"prerelease":false,"assets":[{"name":"Zeroria-macOS.zip","state":"uploaded"}]},
+                {"tag_name":"3.399","draft":false,"prerelease":false,"assets":[{"name":"Book.dmg","state":"uploaded"}]},
+                {"tag_name":"v3.412","draft":false,"prerelease":false,"assets":[{"name":"Mac.dSYM.zip","state":"uploaded"}]},
+                {"tag_name":"v3.413","draft":true,"prerelease":false,"assets":[{"name":"Book.dmg","state":"uploaded"}]},
+                {"tag_name":"v3.419","draft":false,"prerelease":true,"assets":[{"name":"Book.IPA","state":"uploaded"}]},
+                {"tag_name":"v3.420","draft":false,"prerelease":false,"assets":[{"name":"Source.zip","state":"uploaded"}]},
+                {"tag_name":"v3.430","draft":false,"prerelease":false,"assets":[{"name":"App.pkg","state":"new"}]},
+                {"tag_name":"v3.440","draft":false,"prerelease":false}
+            ]
+            """.utf8),0)
+        }
+        let phone = try await AppRelease.available(for:.mobile,session:session)
+        let mac = try await AppRelease.available(for:.desktop,session:session)
+        XCTAssertEqual(phone?.id,"v3.411")
+        XCTAssertEqual(mac?.id,"3.409")
+        XCTAssertEqual(mac?.page.absoluteString,"https://github.com/wjnocal/Zeroria-iOS/releases/tag/3.409")
+        Fixture.respond = { _ in (200,Data("[]".utf8),0) }
+        let absent = try await AppRelease.available(session:session)
+        XCTAssertNil(absent)
+    }
+
     func testReleaseCheck() async throws {
         let session = Fixture.session()
         defer { session.invalidateAndCancel(); Fixture.respond = nil }

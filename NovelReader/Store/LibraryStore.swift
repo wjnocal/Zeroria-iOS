@@ -6,6 +6,7 @@ final class LibraryStore: ObservableObject {
     @Published var archive: LibraryArchive {
         didSet { revision &+= 1; scheduleSave(); cloud.shelfChanged() }
     }
+    let existingInstallation: Bool
     let cloud: CloudHub
     @Published var errorMessage: String?
     @Published var isImporting = false
@@ -111,6 +112,7 @@ final class LibraryStore: ObservableObject {
         #endif
         if let directoryOverride { directory = directoryOverride }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        existingInstallation = FileManager.default.fileExists(atPath:directory.appendingPathComponent("Library.json").path)
         disk = LibraryDisk(directory: directory)
         cloud = CloudHub(root: directory)
 
@@ -125,6 +127,11 @@ final class LibraryStore: ObservableObject {
             errorMessage = "本机书架读取失败，已禁止覆盖原数据。请重新打开应用或从备份恢复。"
         }
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ReaderUITest") && ProcessInfo.processInfo.arguments.contains("-LongPagedFixture") {
+            let text = (1...86).map { "第\($0)段。清风徐来，水波不兴。窗前明月与江水，照见独行人的归途。🌙" }.joined(separator:"\n")
+            let chapter = Chapter(title:"第一章",content:text)
+            archive = LibraryArchive(books:[BookRecord(title:"横江记",author:"样本",fileType:.txt,chapters:[chapter])])
+        }
         if ProcessInfo.processInfo.arguments.contains("-ReaderUITest") && ProcessInfo.processInfo.arguments.contains("-LongScrollFixture") {
             let chapters = (1...12).map { i in
                 Chapter(title:"第\(i)章 · 江畔",content:String(repeating:"山色有无中，江流天地外。轻舟已过万重山。\n\n",count: 7))

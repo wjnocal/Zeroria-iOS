@@ -194,7 +194,8 @@ struct ContinuousReader: UIViewRepresentable {
 @MainActor enum ReadingMenu {
     static func make(_ view: UITextView, range: NSRange, base: Int, chapter: Int? = nil,
                      suggested: [UIMenuElement], select: @escaping (ReaderSelection) -> Void) -> UIMenu? {
-        guard range.length > 0, range.location != NSNotFound else { return nil }
+        let length = (view.text as NSString).length
+        guard range.location >= 0, range.location < length, range.length > 0, range.length <= length - range.location else { return nil }
         let start = max(0, base + range.location)
         let count = NSMaxRange(range) + base - start
         guard count > 0 else { return nil }

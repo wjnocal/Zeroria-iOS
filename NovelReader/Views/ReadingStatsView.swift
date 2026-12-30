@@ -5,6 +5,7 @@ struct ReadingStatsView: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var period = 0
+    @Environment(\.dynamicTypeSize) private var size
     @State private var selected: String?
     @State private var appeared = false
     @State private var reading: ReaderRoute?
@@ -32,6 +33,7 @@ struct ReadingStatsView: View {
         let goal = library.archive.dailyGoalMinutes
         let bars = data
         let active = bars.first { $0.id == selected } ?? bars.last
+        let ticks = size.isAccessibilitySize ? [0, bars.count / 2, bars.count - 1].compactMap { bars[safe: $0]?.id } : bars.map(\.id)
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack {
@@ -74,6 +76,14 @@ struct ReadingStatsView: View {
                             .cornerRadius(5).foregroundStyle(item.id == active?.id ? Color.seal : Color.pine.opacity(0.76))
                     }
                     .chartYScale(domain: 0...max(30, bars.map(\.minutes).max() ?? 0))
+                    .chartXAxis {
+                        AxisMarks(values: ticks) { tick in
+                            AxisGridLine()
+                            if let date = tick.as(String.self), ticks.contains(date) {
+                                AxisValueLabel { Text(date).fixedSize() }
+                            }
+                        }
+                    }
                     .chartXSelection(value: $selected)
                     .frame(height: 165)
                 }
@@ -86,7 +96,7 @@ struct ReadingStatsView: View {
                 ForEach(books.prefix(12)) { book in
                     Button { reading = ReaderRoute(id: "stats", book: book.id) } label: { BookListRow(book: book) }.buttonStyle(PressBook())
                 }
-            }.padding(.horizontal, 20).padding(.top, 15).padding(.bottom, 30)
+            }.padding(.horizontal, 20).padding(.top, 15).padding(.bottom, 30).readingSurface()
         }
         .background(Color.paper)
         .animation(reduced ? nil : .snappy, value: period)

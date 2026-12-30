@@ -19,6 +19,8 @@ actor QidianCoverStore {
         self.session = session ?? URLSession(configuration: config)
     }
 
+    func clear() { cache.removeAllCachedResponses() }
+
     func data(for id: String, fanqieCover: URL? = nil) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let urls: [URL]

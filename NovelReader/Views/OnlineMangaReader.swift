@@ -70,7 +70,7 @@ struct OnlineMangaReader: View {
             if count > 0 {
                 ComicCanvas(title: item.work.isPixiv ? item.work.displayTitle : chapter.label, count: count,
                             page: Binding(get: { page }, set: { save($0) }), options: $options,
-                            load: { try await leaf($0) }, close: close,
+                            load: { try await leaf($0) }, close: close, backLabel: "返回漫画详情",
                             marked: item.marks.contains(mark), bookmark: {
                                 if !item.marks.insert(mark).inserted { item.marks.remove(mark) }
                                 persist()

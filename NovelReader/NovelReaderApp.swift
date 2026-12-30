@@ -42,9 +42,24 @@ struct NovelReaderApp: App {
     @StateObject private var library = LibraryStore()
     @StateObject private var downloads = OnlineDownloadManager.shared
 
+    #if DEBUG
+    // Seed a writable test preference. Launch arguments in NSArgumentDomain
+    // would permanently override subsequent changes made by the shelf picker.
+    private static let visualPreferences: UserDefaults = {
+        let info = ProcessInfo.processInfo
+        guard info.arguments.contains("-ReaderUITest"),
+              let suite = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "Reader") + ".ui-test") else { return .standard }
+        suite.set(info.arguments.contains("-StartComics"), forKey: "library.comics")
+        return suite
+    }()
+    #endif
+
     var body: some Scene {
         WindowGroup {
             ContentView()
+                #if DEBUG
+                .defaultAppStorage(Self.visualPreferences)
+                #endif
                 .environmentObject(library)
                 .environmentObject(downloads)
                 .environmentObject(updates)
@@ -76,6 +91,8 @@ struct NovelReaderApp: App {
         }
 #if targetEnvironment(macCatalyst)
         .defaultSize(width: 1180, height: 780)
+        .windowResizability(.contentMinSize)
+        .commands { LibraryCommands() }
 #endif
     }
 }

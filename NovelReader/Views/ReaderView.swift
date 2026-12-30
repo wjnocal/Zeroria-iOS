@@ -24,6 +24,7 @@ struct ReaderView: View {
     @State private var lastLight: ReaderTheme = .light
     @AppStorage("reader.hintSeen") private var seen = false
     @State private var hint = false
+    @StateObject private var guide = ReadingGuide()
 
     var onClose: (() -> Void)? = nil
 
@@ -114,7 +115,10 @@ struct ReaderView: View {
                         if chapter == book.currentChapterIndex { initial = false }
                         layout = updated
                     }
-                    if visible {
+                    if guide.current == .menu {
+                        Color.clear.frame(width:120,height:92).guideSpot(.menu).allowsHitTesting(false)
+                    }
+                    if visible || guide.current != nil && guide.current != .menu {
                         LinearGradient(stops: [
                             .init(color: p.theme.background, location: 0), .init(color: p.theme.background.opacity(0), location: 0.13),
                             .init(color: p.theme.background.opacity(0), location: 0.69), .init(color: p.theme.background, location: 0.96)
@@ -132,6 +136,10 @@ struct ReaderView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.theme.background.ignoresSafeArea())
+        #if targetEnvironment(macCatalyst)
+        .background { readerKeys }
+        #endif
+        .guided(by:guide)
         .preferredColorScheme(p.followsSystemTheme == true ? nil : (dark ? .dark : .light))
         .interactiveDismissDisabled(p.mode == .scroll)
         .statusBarHidden(true)
@@ -148,6 +156,8 @@ struct ReaderView: View {
 #endif
         }
         .task {
+            guide.openReader(comic:false)
+            if guide.current != nil { seen = true }
             if !seen {
                 seen = true
                 hint = true
@@ -197,6 +207,44 @@ struct ReaderView: View {
         let notes: [ReadingNote]
     }
 
+    #if targetEnvironment(macCatalyst)
+    private var readerKeys: some View {
+        HStack {
+            Button("向前翻页") { movePage(-1) }.keyboardShortcut(.leftArrow,modifiers:[])
+            Button("向后翻页") { movePage(1) }.keyboardShortcut(.rightArrow,modifiers:[])
+            Button("下一页正文") { movePage(1) }.keyboardShortcut(.space,modifiers:[])
+            Button("显示工具栏") { tap(0) }.keyboardShortcut("t")
+            Button("章节目录") { sheet = .chapters }.keyboardShortcut("l")
+            Button("退出阅读") { exitReader() }.keyboardShortcut(.escape,modifiers:[])
+        }
+        .frame(width:1,height:1).clipped().opacity(0.001).accessibilityHidden(true)
+        .disabled(settings || sheet != nil || selection != nil)
+    }
+
+    private func movePage(_ by:Int) {
+        guard let book, book.chapters.indices.contains(chapter) else { return }
+        if p.mode == .paged, let layout {
+            let target = layout.spread(at:offset) + by * layout.columns
+            if layout.ranges.indices.contains(target) {
+                request += 1
+                relocate(layout.offset(target))
+                return
+            }
+        } else if p.mode == .scroll {
+            let count = book.chapters[chapter].content.utf16.count
+            let target = offset + by * max(48,Int(12000/max(10,p.textSize)))
+            if (0..<count).contains(target) {
+                request += 1
+                scrollY = 0
+                let body = book.chapters[chapter].content as NSString
+                relocate(body.rangeOfComposedCharacterSequence(at:target).location)
+                return
+            }
+        }
+        tap(by)
+    }
+    #endif
+
     private func controls(_ book: BookRecord) -> some View {
         VStack(spacing: 0) {
             HStack {
@@ -208,14 +256,14 @@ struct ReaderView: View {
                     let text = book.chapters[chapter].content as NSString
                     library.toggleBookmark(bookID: bookID, chapterIndex: chapter, pageIndex: page, offset: offset,
                                            summary: String(text.substring(from: min(offset, text.length)).prefix(90)))
-                }.sensoryFeedback(.selection, trigger: marked)
-            }.transition(.move(edge: .top).combined(with: .opacity))
+                }.sensoryFeedback(.selection, trigger: marked).guideSpot(.bookmark)
+            }.transition(reduced ? .opacity : .move(edge: .top).combined(with: .opacity))
             Spacer()
             VStack(spacing: 12) {
                 HStack {
-                    Text(book.chapters[Int(scrub ?? Double(chapter))].title).lineLimit(1)
+                    Text(book.chapters[min(book.chapters.count - 1,max(0,Int(scrub ?? Double(chapter))))].title).lineLimit(1)
                     Spacer()
-                    Text("\(Int(scrub ?? Double(chapter)) + 1) / \(book.chapters.count)").monospacedDigit()
+                    Text("\(min(book.chapters.count - 1,max(0,Int(scrub ?? Double(chapter)))) + 1) / \(book.chapters.count)").monospacedDigit()
                 }.font(.footnote.weight(.medium))
                 if book.chapters.count > 1 {
                     HStack {
@@ -228,7 +276,7 @@ struct ReaderView: View {
                     }
                 }
                 HStack {
-                    control("目录", "list.bullet") { sheet = .chapters }
+                    control("目录", "list.bullet") { sheet = .chapters }.guideSpot(.chapters)
                     control("书签", "bookmark") { sheet = .bookmarks }
                     control("批注", "highlighter") { sheet = .notes }
                     control(dark ? "日间" : "夜间", dark ? "sun.max" : "moon") {
@@ -236,11 +284,11 @@ struct ReaderView: View {
                         library.archive.preferences.followsSystemTheme = false
                         library.archive.preferences.theme = dark ? lastLight : .dark
                     }
-                    control("排版", "textformat.size") { settings = true }
+                    control("排版", "textformat.size") { settings = true }.guideSpot(.typography)
                 }
             }
             .padding(19).crystal(RoundedRectangle(cornerRadius: 28))
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
         .frame(maxWidth: 760).padding(.horizontal, 14).padding(.vertical, 5)
         .foregroundStyle(.primary)
@@ -252,7 +300,7 @@ struct ReaderView: View {
                 Image(systemName: icon).font(.title3)
                 Text(title).font(.caption)
             }.frame(maxWidth: .infinity, minHeight: 46)
-        }.buttonStyle(PressBook())
+        }.buttonStyle(PressBook()).accessibilityLabel(title)
     }
 
     private func tap(_ step: Int) {

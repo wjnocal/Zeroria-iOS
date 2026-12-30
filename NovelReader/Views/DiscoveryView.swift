@@ -3,23 +3,34 @@ import SwiftUI
 import WebKit
 
 struct DiscoveryView: View {
+    @Environment(\.readerRequest) private var request
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var library: LibraryStore
     @StateObject private var browser = BrowserModel()
     @Binding var searchRequest: PlazaSearch?
     @State private var address = ""
     @State private var statusMessage: String?
-    @State private var mode = 0
+    @Environment(\.guideFocus) private var guide
+    @State private var savedMode = 0
+    private var mode: Int {
+        get {
+            guard let step = guide?.step else { return savedMode }
+            return step == .pixiv || step == .preview ? 2 : 0
+        }
+        nonmutating set { savedMode = newValue }
+    }
     @State private var page: WebReadingPage?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("发现方式", selection: $mode) {
+                Picker("发现方式", selection: Binding(get:{ mode },set:{ mode = $0 })) {
                     Text("在线搜书").tag(0)
                     Text("搜漫画").tag(2)
                     Text("网页浏览").tag(1)
                 }
                 .pickerStyle(.segmented)
+                .frame(maxWidth:ReaderWidth.form).guideSpot(.discover)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
 
@@ -29,6 +40,7 @@ struct DiscoveryView: View {
                         mode = 1
                         browser.navigate(url)
                     }
+                    .readingSurface(ReaderWidth.list)
                 } else if mode == 2 {
                     MangaSearchView(embedded: true)
                 } else {
@@ -38,7 +50,12 @@ struct DiscoveryView: View {
             .background(Color.paper.ignoresSafeArea())
             .navigationTitle(mode != 1 ? "发现" : (browser.title.isEmpty ? "网页浏览" : browser.title))
             .navigationBarTitleDisplayMode(.inline)
-            .animation(.snappy, value: mode)
+            .animation(reduced ? nil : .snappy,value:mode)
+            .task(id:request.wrappedValue?.id) {
+                guard let command = request.wrappedValue?.command else { return }
+                if command == .novelSearch { mode = 0 }
+                if command == .mangaSearch { mode = 2 }
+            }
             .onChange(of: searchRequest?.id, initial: true) { _, id in
                 if id != nil { mode = 0 }
             }

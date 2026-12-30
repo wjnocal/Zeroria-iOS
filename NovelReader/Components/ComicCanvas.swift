@@ -60,6 +60,7 @@ struct ComicCanvas: View {
     @Binding var options: ComicPreferences
     let load: ComicLoader
     let close: () -> Void
+    var backLabel = "返回书架"
     var marked: Bool?
     var bookmark: (() -> Void)?
     var chapters: (() -> Void)?
@@ -70,6 +71,7 @@ struct ComicCanvas: View {
     var extraActions: [ComicAction] = []
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
+    @StateObject private var guide = ReadingGuide()
     @State private var idleWasDisabled: Bool?
     @State private var visible = true
     @State private var thumbnails = false
@@ -92,6 +94,9 @@ struct ComicCanvas: View {
                     strip(size)
                 } else {
                     spread(size)
+                }
+                if guide.current == .artwork {
+                    Color.clear.frame(width:120,height:90).guideSpot(.artwork).allowsHitTesting(false)
                 }
                 if visible {
                     VStack(spacing: 0) {
@@ -119,6 +124,8 @@ struct ComicCanvas: View {
             .foregroundStyle(options.darkPaper ? .white : .black)
             .onChange(of: size) { _, _ in position = page; zoom = 1 }
         }
+        .guided(by:guide)
+        .task { guide.openReader(comic:true) }
         .statusBarHidden(!visible)
         .onAppear {
             idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
@@ -200,7 +207,7 @@ struct ComicCanvas: View {
 
     private var toolbar: some View {
         HStack(spacing: 4) {
-            RoundAction(chapters != nil ? "返回漫画详情" : "返回书架", "chevron.left") { close() }
+            RoundAction(backLabel, "chevron.left") { close() }
             VStack {
                 Text(title).font(.subheadline.bold()).lineLimit(1)
                 if options.showClock == true {
@@ -211,7 +218,7 @@ struct ComicCanvas: View {
                 RoundAction(marked ? "删除书签" : "添加书签", marked ? "bookmark.fill" : "bookmark", action: bookmark)
             }
             if let chapters { RoundAction("漫画目录", "list.bullet", action: chapters) }
-            RoundAction("漫画阅读设置", "slider.horizontal.3") { settings = true }
+            RoundAction("漫画阅读设置", "slider.horizontal.3") { settings = true }.guideSpot(.artOptions)
         }.padding(.horizontal, 10).padding(.vertical, 6).background(.black.opacity(0.8))
     }
 
@@ -245,7 +252,7 @@ struct ComicCanvas: View {
                 Button { move(1, size) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                     .disabled(page + step >= count && next == nil).accessibilityLabel("下一页")
                 Button { thumbnails = true } label: { Image(systemName: "square.grid.2x2").frame(width: 44, height: 44) }
-                    .accessibilityLabel("缩略图")
+                    .accessibilityLabel("缩略图").guideSpot(.thumbnails)
             }
         }.padding(.horizontal, 9).padding(.vertical, 6).background(.black.opacity(0.8))
     }

@@ -2,7 +2,9 @@ import SwiftUI
 
 struct PlazaView: View {
     @StateObject private var model = PlazaStore()
-    @AppStorage("plaza.fanqie") private var fanqie = false
+    @Environment(\.guideFocus) private var guide
+    @AppStorage("plaza.fanqie") private var preferredFanqie = false
+    private var fanqie: Bool { guide == nil && preferredFanqie }
     @AppStorage("plaza.channel") private var channel: PlazaChannel = .male
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -10,6 +12,7 @@ struct PlazaView: View {
     @State private var rotation = 0
     @State private var showAll = false
     @State private var showBoards = false
+    @Environment(\.areaActive) private var areaActive
     @State private var appeared = false
     @State private var pendingSearch: String?
     let search: (String) -> Void
@@ -30,17 +33,19 @@ struct PlazaView: View {
                     ForEach(PlazaChannel.allCases) { item in Text(item.rawValue).tag(item) }
                 }.pickerStyle(.segmented).frame(width: 146)
             }
+            .guideSpot(.plaza)
             .padding(.horizontal,20).padding(.top,14).padding(.bottom,12)
-            Picker("平台",selection:$fanqie) {
+            Picker("平台",selection:Binding(get:{ fanqie },set:{ preferredFanqie = $0 })) {
                 Text("起点中文网").tag(false)
                 Text("番茄小说").tag(true)
-            }.pickerStyle(.segmented).padding(.horizontal,20).padding(.bottom,10)
+            }.pickerStyle(.segmented).guideSpot(.channels).padding(.horizontal,20).padding(.bottom,10)
             if fanqie {
                 FanqiePlaza(channel:channel,selected:$selected).id(channel)
             } else {
                 qidian
             }
         }
+        .readingSurface()
         .background(Color.paper)
         .sheet(item:$selected, onDismiss: {
             if let pendingSearch { self.pendingSearch = nil; search(pendingSearch) }
@@ -67,7 +72,7 @@ struct PlazaView: View {
                                 Image(systemName:"chevron.right").font(.caption.bold())
                             }.padding(.horizontal,16).frame(minHeight:48)
                                 .background(Color.pine.opacity(0.09),in:RoundedRectangle(cornerRadius:16))
-                        }.accessibilityIdentifier("plaza-boards").padding(.bottom,20)
+                        }.accessibilityIdentifier("plaza-boards").guideSpot(.boards).padding(.bottom,20)
                         chartHeading
                         if let chart = monthly {
                             ForEach(chart.books) { item in
@@ -91,12 +96,16 @@ struct PlazaView: View {
                     .padding(.horizontal,20).padding(.bottom,30)
                 }
                 .refreshable { await model.load(channel,force:true) }
+                .accessibilityIdentifier("plaza.scroll")
+                .onChange(of: guide?.step) { _,key in if key == .boards { proxy.scrollTo("top",anchor:.top) } }
                 .onChange(of: channel) { _,_ in rotation = 0; proxy.scrollTo("top",anchor:.top) }
         }
         .onAppear { appeared = true }
         .onDisappear { appeared = false }
-        .task(id: "\(channel.rawValue)-\(phase == .active)-\(appeared)") {
-            guard appeared, phase == .active else { return }
+        .task(id: "\(channel.rawValue)-\(phase == .active)-\(appeared)-\(areaActive)-\(guide == nil)") {
+            guard appeared, areaActive, guide == nil, phase == .active else { return }
+            if ProcessInfo.processInfo.readerIsTesting && !ProcessInfo.processInfo.arguments.contains("-ReaderUITest") &&
+                ProcessInfo.processInfo.environment["READER_LIVE_TEST"] != "1" { return }
             await model.load(channel)
             while !Task.isCancelled {
                 try? await Task.sleep(for:.seconds(900))

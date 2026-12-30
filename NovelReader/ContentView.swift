@@ -9,6 +9,12 @@ struct ContentView: View {
     @EnvironmentObject private var library: LibraryStore
     @State private var plazaSearch: PlazaSearch?
     @State private var tab = 0
+    @StateObject private var guide = ReadingGuide()
+    private var displayedTab: Binding<Int> {
+        Binding(get:{ guide.current?.area.id ?? tab },set:{ if guide.current == nil { tab = $0 } })
+    }
+    @State private var request: ReaderRequest?
+    @State private var panel: ReaderRequest?
     @StateObject private var releases = AppUpdateChecker()
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
@@ -17,11 +23,25 @@ struct ContentView: View {
     @State private var activeBook: UUID?
     @State private var manga: MangaRoute?
     private var isReading: Bool { activeBook != nil || manga != nil }
+
+    init() {}
+    #if DEBUG
+    init(previewArea:AppleArea, previewGuide:ReadingGuide? = nil) {
+        _tab = State(initialValue:previewArea.id)
+        if let previewGuide { _guide = StateObject(wrappedValue:previewGuide) }
+    }
+    #endif
     var body: some View {
         ZStack {
             tabs
-                .accessibilityHidden(isReading)
-                .disabled(isReading)
+                .accessibilityHidden(isReading || guide.current != nil)
+                .disabled(isReading || guide.current != nil)
+                .overlay {
+                    if guide.replaying, let step = guide.current, GuideStep.reader.contains(step) || GuideStep.pictures.contains(step) {
+                        GuideReaderSample(pictures:GuideStep.pictures.contains(step))
+                    }
+                }
+                .guided(by:guide)
             #if targetEnvironment(macCatalyst)
             if let manga {
                 MangaFlow(root: manga) { self.manga = nil }
@@ -36,7 +56,24 @@ struct ContentView: View {
                     .zIndex(2)
             }
         }
+        .task { guide.launch(library) }
+        .environment(\.replayGuide,{ slides in
+            Task { @MainActor in
+                try? await Task.sleep(for:.milliseconds(380))
+                if !isReading { guide.replay(slides) }
+            }
+        })
+        .environment(\.runLibraryCommand,open)
+        .environment(\.readerRequest, $request)
         .environment(\.desktopBook, $activeBook)
+        .sheet(item:$panel) { item in
+            switch item.command {
+            case .cloud: CloudSheet()
+            case .downloads: OnlineDownloadsView()
+            case .help: GuideView()
+            default: EmptyView()
+            }
+        }
         .environment(\.openManga, { manga = $0 })
         #if !targetEnvironment(macCatalyst)
         .fullScreenCover(item: $manga) { route in
@@ -45,6 +82,7 @@ struct ContentView: View {
         #endif
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 660, minHeight: 510)
+        .focusedSceneValue(\.libraryAction, SceneLibraryAction(enabled:!isReading && panel == nil && guide.current == nil, run:open))
         #endif
         .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
         .tint(Color.pine)
@@ -57,22 +95,54 @@ struct ContentView: View {
         }
     }
 
-    private var tabs: some View {
-        TabView(selection: $tab) {
-            LibraryView { tab = 1 }
-                .tabItem { Label("书架", systemImage: "books.vertical.fill") }.tag(0)
-            DiscoveryView(searchRequest: $plazaSearch)
-                .tabItem { Label("发现", systemImage: "safari.fill") }.tag(1)
+    private func open(_ action: LibraryCommand) {
+        guard !isReading, panel == nil, guide.current == nil else { return }
+        let next = ReaderRequest(command:action)
+        if let area = action.area {
+            tab = area.id
+            if case .show = action { request = nil } else { request = next }
+        } else { panel = next }
+    }
+
+    @ViewBuilder private func page(_ area: AppleArea) -> some View {
+        switch area {
+        case .shelf: LibraryView { tab = 1 }
+        case .find: DiscoveryView(searchRequest:$plazaSearch)
+        case .plaza:
             PlazaView { title in
-                plazaSearch = PlazaSearch(title: title)
+                plazaSearch = PlazaSearch(title:title)
                 tab = 1
             }
-            .tabItem { Label("广场", systemImage: "square.grid.2x2.fill") }.tag(4)
-            ReadingStatsView()
-                .tabItem { Label("足迹", systemImage: "chart.bar.fill") }.tag(2)
-            SettingsView()
-                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }.tag(3)
+        case .stats: ReadingStatsView()
+        case .profile: SettingsView()
         }
+    }
+
+    @ViewBuilder private var shell: some View {
+        #if targetEnvironment(macCatalyst)
+        DesktopLibrary(tab:displayedTab,open:open) { area in page(area) }
+        #else
+        if #available(iOS 18, *), ReaderWidth.largeDevice {
+            TabView(selection:displayedTab) {
+                ForEach(AppleArea.allCases) { area in
+                    Tab(area.title,systemImage:area.symbol,value:area.id) {
+                        page(area).environment(\.areaActive,displayedTab.wrappedValue == area.id)
+                    }
+                }
+            }.tabViewStyle(.sidebarAdaptable)
+        } else {
+            TabView(selection:displayedTab) {
+                ForEach(AppleArea.allCases) { area in
+                    page(area).environment(\.areaActive,displayedTab.wrappedValue == area.id)
+                        .tabItem { Label(area.title,systemImage:area.symbol + ".fill") }.tag(area.id)
+                }
+            }
+        }
+        #endif
+    }
+
+    private var tabs: some View {
+        shell
         .task(id: phase) {
             guard phase == .active else { return }
             if ProcessInfo.processInfo.readerIsTesting {
@@ -83,7 +153,7 @@ struct ContentView: View {
                 #endif
                 return
             }
-            if autoCheck { await releases.check() }
+            if autoCheck, guide.current == nil { await releases.check() }
         }
         .alert("发现新版本 \(releases.offer?.id ?? "")", isPresented: Binding(
             get: { releases.offer != nil }, set: { if !$0 { releases.offer = nil } }

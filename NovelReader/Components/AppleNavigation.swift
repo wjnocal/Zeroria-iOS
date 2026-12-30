@@ -1,0 +1,190 @@
+import SwiftUI
+
+enum ReaderWidth {
+    static let shelf: CGFloat = 1200
+    static let list: CGFloat = 808
+    static let form: CGFloat = 664
+    static let split: CGFloat = 840
+    static func columns(width: CGFloat, preferred: Int = 0, largeText: Bool = false) -> Int {
+        if largeText { return 1 }
+        let room = max(1,Int((width - 16) / 110))
+        if (2...4).contains(preferred) { return min(room,preferred) }
+        return min(8,max(width < 335 ? 2 : 3,Int((width - 23) / 143)))
+    }
+    @MainActor static var largeDevice: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad
+        #endif
+    }
+}
+
+extension View {
+    /// Keep text fields and rows within comfortable reach while letting a
+    /// custom background or scrolling visual effect span the whole window.
+    func readingSurface(_ maximum: CGFloat = ReaderWidth.list) -> some View {
+        frame(maxWidth:maximum).frame(maxWidth:.infinity)
+    }
+    func readerListMargins(_ width:CGFloat, limit:CGFloat = ReaderWidth.list) -> some View {
+        contentMargins(.horizontal,max(0,(width - limit) / 2),for:.scrollContent)
+    }
+}
+
+enum AppleArea: Int, CaseIterable, Identifiable {
+    case shelf = 0, find = 1, plaza = 4, stats = 2, profile = 3
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .shelf: "书架"
+        case .find: "发现"
+        case .plaza: "广场"
+        case .stats: "足迹"
+        case .profile: "我的"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .shelf: "books.vertical"
+        case .find: "safari"
+        case .plaza: "square.grid.2x2"
+        case .stats: "chart.bar"
+        case .profile: "person.crop.circle"
+        }
+    }
+}
+
+enum LibraryCommand: Equatable {
+    case show(AppleArea), importFile, searchShelf, cloud, downloads, novelSearch, mangaSearch, help
+    var area: AppleArea? {
+        switch self {
+        case .show(let area): area
+        case .importFile,.searchShelf: .shelf
+        case .novelSearch,.mangaSearch: .find
+        case .cloud,.downloads,.help: nil
+        }
+    }
+}
+
+struct ReaderRequest: Identifiable, Equatable {
+    let id = UUID()
+    let command: LibraryCommand
+}
+
+private struct CommandHandlerKey: EnvironmentKey {
+    static let defaultValue: ((LibraryCommand) -> Void)? = nil
+}
+private struct CurrentRequest: EnvironmentKey {
+    static let defaultValue: Binding<ReaderRequest?> = .constant(nil)
+}
+private struct ActiveArea: EnvironmentKey { static let defaultValue = true }
+
+extension EnvironmentValues {
+    var runLibraryCommand: ((LibraryCommand) -> Void)? {
+        get { self[CommandHandlerKey.self] }
+        set { self[CommandHandlerKey.self] = newValue }
+    }
+    var readerRequest: Binding<ReaderRequest?> {
+        get { self[CurrentRequest.self] }
+        set { self[CurrentRequest.self] = newValue }
+    }
+    var areaActive: Bool {
+        get { self[ActiveArea.self] }
+        set { self[ActiveArea.self] = newValue }
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+struct SceneLibraryAction {
+    let enabled: Bool
+    let run: (LibraryCommand) -> Void
+}
+
+private struct SceneLibraryKey: FocusedValueKey { typealias Value = SceneLibraryAction }
+extension FocusedValues {
+    var libraryAction: SceneLibraryAction? {
+        get { self[SceneLibraryKey.self] }
+        set { self[SceneLibraryKey.self] = newValue }
+    }
+}
+
+struct LibraryCommands: Commands {
+    @FocusedValue(\.libraryAction) private var action
+    var body: some Commands {
+        CommandMenu("阅读") {
+            Group {
+                Button("书架") { action?.run(.show(.shelf)) }.keyboardShortcut("1")
+                Button("发现") { action?.run(.show(.find)) }.keyboardShortcut("2")
+                Button("广场") { action?.run(.show(.plaza)) }.keyboardShortcut("3")
+                Button("足迹") { action?.run(.show(.stats)) }.keyboardShortcut("4")
+                Button("我的") { action?.run(.show(.profile)) }.keyboardShortcut("5")
+                Divider()
+                Button("导入书籍…") { action?.run(.importFile) }.keyboardShortcut("i",modifiers:[.command,.shift])
+                Button("在书架中查找") { action?.run(.searchShelf) }.keyboardShortcut("f")
+                Button("在线搜书") { action?.run(.novelSearch) }.keyboardShortcut("f",modifiers:[.command,.shift])
+                Button("搜漫画") { action?.run(.mangaSearch) }.keyboardShortcut("m",modifiers:[.command,.shift])
+            }.disabled(action?.enabled != true)
+            Group {
+                Divider()
+                Button("云端书架") { action?.run(.cloud) }.keyboardShortcut("k",modifiers:[.command,.shift])
+                Button("下载管理") { action?.run(.downloads) }.keyboardShortcut("j",modifiers:[.command,.shift])
+                Button("阅读指南") { action?.run(.help) }.keyboardShortcut("h",modifiers:[.command,.shift])
+            }.disabled(action?.enabled != true)
+        }
+    }
+}
+
+struct DesktopLibrary<Content: View>: View {
+    @Binding var tab: Int
+    let open: (LibraryCommand) -> Void
+    @ViewBuilder var content: (AppleArea) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var visited = Set<Int>()
+    @State private var columns = NavigationSplitViewVisibility.all
+
+    var body: some View {
+        NavigationSplitView(columnVisibility:$columns) {
+            List(selection:Binding<Int?>(get:{ tab },set:{ value in
+                if let value { tab = value }
+            })) {
+                Section("Zeroria") {
+                    ForEach(AppleArea.allCases) { area in
+                        Label(area.title,systemImage:area.symbol).tag(area.id)
+                            .accessibilityIdentifier("nav." + String(area.id))
+                    }
+                }
+                Section("书库") {
+                    sidebar("导入书籍","plus",.importFile)
+                    sidebar("云端书架","icloud",.cloud)
+                    sidebar("下载管理","arrow.down.circle",.downloads)
+                }
+            }
+            .listStyle(.sidebar)
+            .safeAreaInset(edge:.bottom) {
+                Button("阅读指南",systemImage:"questionmark.circle") { open(.help) }
+                    .frame(maxWidth:.infinity,alignment:.leading).padding().buttonStyle(.plain)
+            }
+            .navigationSplitViewColumnWidth(min:162,ideal:200,max:260)
+        } detail: {
+            ZStack {
+                ForEach(AppleArea.allCases) { area in
+                    if visited.contains(area.id) || tab == area.id {
+                        content(area)
+                            .environment(\.areaActive,area.id == tab)
+                            .opacity(tab == area.id ? 1 : 0)
+                            .allowsHitTesting(tab == area.id)
+                            .accessibilityHidden(tab != area.id)
+                            .disabled(tab != area.id)
+                            .zIndex(tab == area.id ? 1 : 0)
+                            .onAppear { visited.insert(area.id) }
+                    }
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.paper)
+                .animation(reduced ? nil : .easeOut(duration:0.15),value:tab)
+        }.navigationSplitViewStyle(.balanced)
+    }
+    private func sidebar(_ title: String, _ icon:String,_ action:LibraryCommand) -> some View {
+        Button(title,systemImage:icon) { open(action) }.buttonStyle(.plain)
+    }
+}
+#endif
