@@ -149,13 +149,17 @@ enum TourKind { case app, text, comic }
     func launch(_ store: LibraryStore) {
         guard !prepared else { return }
         prepared = true
-        let testing = ProcessInfo.processInfo.readerIsTesting
-        let flags = ProcessInfo.processInfo.arguments
-        if testing && !flags.contains("-GuideFresh") && !flags.contains("-GuideChanges") { return }
-        let previous = !testing && (store.existingInstallation || defaults.object(forKey:"guide.seen") != nil ||
-                            defaults.object(forKey:"reader.hintSeen") != nil || defaults.object(forKey:"guide.done") != nil)
+        var previous = store.existingInstallation || defaults.object(forKey:"guide.seen") != nil ||
+                       defaults.object(forKey:"reader.hintSeen") != nil || defaults.object(forKey:"guide.done") != nil
+        #if DEBUG
+        if ProcessInfo.processInfo.readerIsTesting {
+            let flags = ProcessInfo.processInfo.arguments
+            guard flags.contains("-GuideFresh") || flags.contains("-GuideChanges") else { return }
+            previous = flags.contains("-GuideChanges")
+        }
+        #endif
         var saved = progress
-        saved.start(existing:previous || flags.contains("-GuideChanges"),
+        saved.start(existing:previous,
                     hasManga:!store.cloud.comics.state.books.isEmpty,
                     hasCloud:store.cloud.enabled,hasSources:defaults.bool(forKey:"reader.novelRulesVisited"),
                     wide:ReaderWidth.largeDevice,openedNovel:defaults.bool(forKey:"reader.hintSeen"),
@@ -170,8 +174,12 @@ enum TourKind { case app, text, comic }
         kind = comic ? .comic : .text
         let saved = progress
         let cursor = comic ? saved.comic : saved.reader
+        #if DEBUG
         let force = ProcessInfo.processInfo.readerIsTesting &&
             ProcessInfo.processInfo.arguments.contains(comic ? "-GuidePictures" : "-GuideReader")
+        #else
+        let force = false
+        #endif
         guard force || cursor != nil && saved.track.isEmpty else { return }
         begin(comic ? GuideStep.pictures : GuideStep.reader,at:cursor ?? 0)
     }
